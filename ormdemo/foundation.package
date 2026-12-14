@@ -5,3 +5,4 @@ language 1
 fcs strict
 source src
 dependency orm 0.1.0 path ../orm
+dependency orm.sqlite 0.1.0 path ../sqlite

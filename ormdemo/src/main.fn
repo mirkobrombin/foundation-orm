@@ -70,7 +70,7 @@ fn main() i32 {
     const orm.TableMigration { Table Change Indexes } = orm.PlanSnapshot($snapshot, columns)
     if Table != mapper.Table() || !Indexes.IsEmpty() return 1
     match Change {
-        Unchanged: 0
+        Unchanged: if departmentExample() { 0 } else { 1 }
         _: 1
     }
 }

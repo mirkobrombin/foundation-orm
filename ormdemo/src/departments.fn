@@ -1,0 +1,108 @@
+package ormdemo
+
+import orm
+import orm.sqlite
+import std.collections
+import std.text
+
+struct Employee {
+    Department i64
+    Salary i64
+}
+
+struct EmployeeMapper implements orm.Mapper<Employee> {
+    fn Table(self) String {
+        "employees"
+    }
+
+    fn Encode(self, $employee Employee) orm.Row {
+        var row = orm.NewRow()
+        row.Set("department_id", number(employee.Department))
+        row.Set("salary", number(employee.Salary))
+        row
+    }
+
+    fn Decode(self, $row orm.Row) Result<Employee, orm.MappingError> {
+        var fields = row
+        const department = integerColumn(&fields, "department_id") else failure { return .Err(failure) }
+        const salary = integerColumn(&fields, "salary") else failure { return .Err(failure) }
+        .Ok(Employee { Department = department Salary = salary })
+    }
+}
+
+fn departmentExample() bool {
+    const opened = sqlite.OpenProvider(":memory:") else { return false }
+    var provider = opened
+    const mapper = EmployeeMapper {}
+    const departmentColumns = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const employeeColumns = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "department_id" Type = .Integer Reference = orm.ColumnReference {
+            Table = "departments" Column = "id" OnDelete = .Cascade
+        } },
+        orm.ColumnDef { Name = "salary" Type = .Integer }
+    ]
+    const empty [0]orm.ColumnDef = []
+    var plan = collections.NewList<orm.TableMigration>()
+    plan.PushFront(orm.PlanTable(mapper.Table(), empty, employeeColumns))
+    plan.PushFront(orm.PlanTable("departments", empty, departmentColumns))
+    const applied = orm.ApplyMigration(&provider, "001_departments", $plan) else { return false }
+    if !applied return false
+    var changes = [
+        orm.Track("departments", departmentColumns, orm.Add(number(7), orm.NewRow())),
+        orm.Track(mapper.Table(), employeeColumns, orm.AddEntity<Employee>(mapper, number(1), Employee {
+        Department = 7 Salary = 70
+    })),
+        orm.Track(mapper.Table(), employeeColumns, orm.AddEntity<Employee>(mapper, number(2), Employee {
+        Department = 7 Salary = 135
+    }))
+    ]
+    orm.SaveAll(&provider, &changes) else { return false }
+
+    const pk = [orm.ModelColumn { Member = "ID" Definition = orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true } }]
+    const relation = orm.ResolveRelation("department", pk, orm.Navigation {
+        Member = "Employees" TargetType = "Employee" TargetTable = mapper.Table() Many = true
+    })
+    var department = orm.NewRow()
+    department.Set("id", number(7))
+    const filter = orm.Where(orm.IntegerCondition(orm.Gt(orm.Field<Employee, i64> { Column = "salary" }, 100)))
+    const loaded = orm.ReadRelated<Employee>(&provider, mapper, &department, relation, $filter) else { return false }
+    var employees = loaded
+    const selected = match employees.PopFront() {
+        Some(employee): employee
+        None: { return false }
+    }
+    selected.Salary == 135 && employees.IsEmpty() && payrollProjection(&provider, mapper.Table())
+}
+
+fn payrollProjection(&provider sqlite.Provider, table String) bool {
+    var query = orm.SelectFrom("departments")
+    query.Join(orm.Join { Table = text.Copy(table) Kind = .Inner On = orm.CompareColumns(
+            orm.ColumnRef { Table = "departments" Column = "id" },
+            .Equal,
+            orm.ColumnRef { Table = "employees" Column = "department_id" }
+        ) })
+    query.Select(orm.Selection { Field = orm.ColumnRef { Table = "departments" Column = "id" } })
+    query.Select(orm.Selection { Field = orm.ColumnRef { Table = "employees" Column = "id" } Function = .Count Alias = "employees" })
+    query.GroupBy(orm.ColumnRef { Table = "departments" Column = "id" })
+    const result = provider.Select($query) else { return false }
+    var rows = result
+    const first = match rows.PopFront() { Some(row): row None: { return false } }
+    var fields = first
+    const count = integerColumn(&fields, "employees") else { return false }
+    count == 2 && rows.IsEmpty()
+}
+
+fn number(value i64) orm.Value {
+    orm.Value { Kind = .Integer Integer = value }
+}
+
+fn integerColumn(&row orm.Row, column String) Result<i64, orm.MappingError> {
+    match row.Get(column) {
+        Some(value): match value.Kind {
+            Integer: .Ok(value.Integer)
+            _: .Err(.InvalidColumn(text.Copy(column)))
+        }
+        None: .Err(.MissingColumn(text.Copy(column)))
+    }
+}
