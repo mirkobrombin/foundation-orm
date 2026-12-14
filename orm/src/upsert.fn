@@ -1,0 +1,46 @@
+package orm
+
+import std.text
+
+enum UpsertError {
+    UnsupportedDialect
+    EmptyConflictTarget
+    EmptyRow
+    UpdateColumnOmitted(String)
+}
+
+// Compiles an INSERT that either ignores conflicts or updates the specified columns.
+fn CompileUpsert(
+    dialect SqlDialect, table String, $row Row, targets [String], updates [String]
+) Result<SqlFragment, UpsertError> {
+    match dialect {
+        SQLite: {}
+        PostgreSQL: {}
+        _: { return .Err(.UnsupportedDialect) }
+    }
+    if len(targets) == 0 return .Err(.EmptyConflictTarget)
+    if row.IsEmpty() return .Err(.EmptyRow)
+
+    var columns = ""
+    var separator = ""
+    for column in targets {
+        columns = columns + text.Copy(separator) + SqlIdentifier(dialect, column)
+        separator = ", "
+    }
+
+    var proposed = row
+    var assignments = ""
+    separator = ""
+    for column in updates {
+        match proposed.Get(column) {
+            None: { return .Err(.UpdateColumnOmitted(text.Copy(column))) }
+            Some(value): {}
+        }
+        const name = SqlIdentifier(dialect, column)
+        assignments = assignments + text.Copy(separator) + text.Copy(name) + " = EXCLUDED." + name
+        separator = ", "
+    }
+    const resolution = if assignments == "" { "DO NOTHING" } else { "DO UPDATE SET " + assignments }
+    const SqlFragment { Text Parameters } = CompileInsert(dialect, table, $proposed)
+    .Ok(SqlFragment { Text = Text + " ON CONFLICT (" + columns + ") " + resolution Parameters = Parameters })
+}

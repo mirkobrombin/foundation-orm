@@ -4,6 +4,15 @@ import orm
 import std.text
 
 methods Provider {
+    fn Upsert(
+        &self, table String, $row orm.Row, targets [String], updates [String]
+    ) Result<i64, orm.StoreError> {
+        const compiled = orm.CompileUpsert(.SQLite, table, $row, targets, updates) else failure {
+            return .Err(.InvalidStatement)
+        }
+        self.runBulk($compiled)
+    }
+
     fn UpdateWhere(
         &self, table String, $changes orm.Row, $filter own orm.Filter
     ) Result<i64, orm.StoreError> {

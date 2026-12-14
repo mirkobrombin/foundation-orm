@@ -91,6 +91,12 @@ contract BulkWriter {
     fn DeleteWhere(&self, table String, $filter own Filter) Result<i64, StoreError>
 }
 
+// Inserts or resolves a conflict in one statement and returns the affected row count.
+contract UpsertWriter {
+    // Targets a unique key and copies the selected values from the proposed row.
+    fn Upsert(&self, table String, $row Row, targets [String], updates [String]) Result<i64, StoreError>
+}
+
 // Reads projections and other structured SELECT queries.
 contract SelectReader {
     // Returns rows in the order produced by the query.

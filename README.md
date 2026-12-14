@@ -54,6 +54,8 @@ the expected schema against the live database.
 The memory provider runs CRUD, filtering, and paging in process. The SQLite
 provider also executes SQL projections, joins, aggregates, expressions, and
 subqueries, and applies supported DDL with transactional migration history.
+Use `Upsert` to insert a row or update selected columns on a specified unique
+key conflict.
 
 The SQL compiler renders PostgreSQL, MySQL, and SQL Server dialects alongside
 SQLite. PostgreSQL vector ordering compiles to parameterized pgvector SQL.

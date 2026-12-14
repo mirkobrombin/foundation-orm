@@ -1,0 +1,47 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite upsert ignores or updates the selected columns of a composite conflict" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE entries (id INTEGER PRIMARY KEY, tenant INTEGER, slug TEXT, body TEXT, label TEXT, UNIQUE (tenant, slug))") else failure {
+        panic("cannot create entries")
+    }
+    const targets = ["tenant", "slug"]
+    const none [0]String = []
+    const updates = ["body"]
+    expect(match provider.Upsert("entries", proposal("original", "keep"), targets, none) {
+        Ok(count): count == 1
+        Err(error): false
+    })
+    expect(match provider.Upsert("entries", proposal("ignore", "also ignore"), targets, none) {
+        Ok(count): count == 0
+        Err(error): false
+    })
+    expect(match provider.Upsert("entries", proposal("revised", "ignore label"), targets, updates) {
+        Ok(count): count == 1
+        Err(error): false
+    })
+    const found = provider.Find("entries", orm.Value { Kind = .Integer Integer = 1 }) else failure {
+        panic("cannot read the upserted row")
+    }
+    var result = match found { Some(row): row None: { panic("missing entry") } }
+    expect(match result.Get("body") { Some(value): value.Text == "revised" None: false })
+    expect(match result.Get("label") { Some(value): value.Text == "keep" None: false })
+
+    const omitted = ["missing"]
+    expect(match orm.CompileUpsert(.PostgreSQL, "entries", proposal("unused", "unused"), targets, omitted) {
+        Ok(sql): false
+        Err(error): match error { UpdateColumnOmitted(name): name == "missing" _: false }
+    })
+}
+
+fn proposal($body String, $label String) orm.Row {
+    var row = orm.NewRow()
+    row.Set("tenant", orm.Value { Kind = .Integer Integer = 3 })
+    row.Set("slug", orm.Value { Kind = .Text Text = "home" })
+    row.Set("body", orm.Value { Kind = .Text Text = body })
+    row.Set("label", orm.Value { Kind = .Text Text = label })
+    row
+}
