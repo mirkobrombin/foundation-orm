@@ -1,0 +1,28 @@
+package orm
+
+struct InsertLog implements TransactionAction<i64, StoreError> {
+    Reject bool = false
+
+    fn Run(&self, &provider Provider) Result<i64, StoreError> {
+        provider.Insert("logs", Value { Kind = .Integer Integer = 1 }, NewRow()) else failure { return .Err(failure) }
+        if self.Reject return .Err(.InvalidStatement)
+        .Ok(1)
+    }
+}
+
+test "explicit transactions roll back callback failure and return a committed result" {
+    var store = NewMemory()
+    var rejected = InsertLog { Reject = true }
+    const failed = Transaction<i64, StoreError>(&store, &rejected)
+    expect(match failed {
+        Ok(value): false
+        Err(error): match error { Callback(cause): match cause { InvalidStatement: true _: false } _: false }
+    })
+    const absent = store.Find("logs", Value { Kind = .Integer Integer = 1 }) else { panic("cannot check rollback") }
+    expect(match absent { None: true Some(row): false })
+    var accepted = InsertLog {}
+    const committed = Transaction<i64, StoreError>(&store, &accepted) else { panic("cannot commit explicit transaction") }
+    expect(committed == 1)
+    const present = store.Find("logs", Value { Kind = .Integer Integer = 1 }) else { panic("cannot check committed row") }
+    expect(match present { Some(row): true None: false })
+}

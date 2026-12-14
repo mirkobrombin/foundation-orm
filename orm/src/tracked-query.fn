@@ -1,0 +1,62 @@
+package orm
+
+import std.collections
+import std.text
+
+// Attaches each matching row using the declared primary key.
+fn QueryTracked(
+    &provider Provider, table String, &filter Filter, page Page, columns [ColumnDef], version String
+) Result<own collections.List<Entry>, StoreError> {
+    const rows = provider.Execute(table, &filter, page) else failure { return .Err(failure) }
+    TrackRows($rows, columns, version)
+}
+
+// Attaches selected rows when the projection contains the entire key and version.
+fn TrackRows(
+    $rows own collections.List<Row>, columns [ColumnDef], version String
+) Result<own collections.List<Entry>, StoreError> {
+    var pending = rows
+    var attached = collections.NewList<Entry>()
+    var count u64 = 0
+    var key = ""
+    var index usize = 0
+    while index < len(columns) {
+        if columns[index].PrimaryKey {
+            key = text.Copy(columns[index].Name)
+            count += 1
+        }
+        index += 1
+    }
+    if count == 0 return .Err(.MissingKey)
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(found): {
+                const loaded = attachTrackedRow($found, columns, key, count) else failure { return .Err(failure) }
+                var entry = loaded
+                if version != "" {
+                    entry.GuardVersion(text.Copy(version))
+                    const token = entry.loadedVersion() else failure { return .Err(failure) }
+                }
+                attached.PushFront($entry)
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($attached))
+}
+
+fn attachTrackedRow($source Row, columns [ColumnDef], key String, count u64) Result<Entry, StoreError> {
+    var row = source
+    if count > 1 {
+        const composite = ReadCompositeKey(columns, &row) else { return .Err(.MissingKey) }
+        return .Ok(AttachComposite($composite, $row))
+    }
+    const value = match row.Get(key) {
+        Some(found): found
+        None: { return .Err(.MissingKey) }
+    }
+    match value.Kind {
+        Null: .Err(.MissingKey)
+        _: .Ok(Attach($value, $row))
+    }
+}

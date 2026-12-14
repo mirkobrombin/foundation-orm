@@ -1,0 +1,41 @@
+package orm
+
+test "tracked collection entries save changes unless explicitly detached" {
+    var store = NewMemory()
+    const columns = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "score" Type = .Integer }
+    ]
+    insertTrackedSource(&store, 1)
+    insertTrackedSource(&store, 2)
+    var all = All()
+    const selected = QueryTracked(&store, "results", &all, Page {}, columns, "") else {
+        panic("cannot track matching rows")
+    }
+    var rows = selected
+    expect(rows.Len() == 2)
+    const first = match rows.PopFront() { Some(entry): entry None: { panic("first tracked row missing") } }
+    const second = match rows.PopFront() { Some(entry): entry None: { panic("second tracked row missing") } }
+    var changes = [Track("results", columns, $first), Track("results", columns, $second)]
+    const attached = changes[0].Entry.Key.Copy()
+    const detached = changes[1].Entry.Key.Copy()
+    changes[0].Entry.Entity.Set("score", Value { Kind = .Integer Integer = 11 })
+    changes[1].Entry.Entity.Set("score", Value { Kind = .Integer Integer = 12 })
+    changes[1].Entry.Detach()
+    SaveAll(&store, &changes) else { panic("cannot save tracked collection") }
+    expectTrackedScore(&store, attached.Copy(), 11)
+    expectTrackedScore(&store, detached.Copy(), 10)
+}
+
+fn insertTrackedSource(&store Memory, id i64) void {
+    var row = NewRow()
+    row.Set("id", Value { Kind = .Integer Integer = id })
+    row.Set("score", Value { Kind = .Integer Integer = 10 })
+    store.Insert("results", Value { Kind = .Integer Integer = id }, $row) else { panic("cannot insert tracked fixture") }
+}
+
+fn expectTrackedScore(&store Memory, $key Value, score i64) void {
+    const found = store.Find("results", $key) else { panic("cannot read stored fixture") }
+    var row = match found { Some(item): item None: { panic("stored fixture missing") } }
+    expect(match row.Get("score") { Some(value): value.Integer == score None: false })
+}

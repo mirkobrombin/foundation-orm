@@ -39,6 +39,10 @@ struct Entry {
         }
     }
 
+    fn Detach(&self) void {
+        self.state = .Detached
+    }
+
     fn State(self) EntityState {
         self.state
     }

@@ -1,0 +1,27 @@
+package orm
+
+enum TransactionError<E> {
+    Begin(StoreError)
+    Callback(E)
+    Commit(StoreError)
+}
+
+contract TransactionAction<T, E> {
+    fn Run(&self, &provider Provider) Result<T, E>
+}
+
+// Runs a callback in a provider transaction without flushing other tracked work.
+fn Transaction<T, E>(
+    &provider Provider, &operation TransactionAction<T, E>
+) Result<T, TransactionError<E>> {
+    provider.Begin() else failure { return .Err(.Begin(failure)) }
+    const result = operation.Run(&provider) else failure {
+        discard provider.Rollback()
+        return .Err(.Callback($failure))
+    }
+    provider.Commit() else failure {
+        discard provider.Rollback()
+        return .Err(.Commit(failure))
+    }
+    .Ok($result)
+}
