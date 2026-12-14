@@ -1,0 +1,51 @@
+package orm.postgresql
+
+import orm
+import std.text
+
+methods Provider {
+    fn UpdateVersioned(
+        &self, table String, $key orm.Value, column String, expected i64, $changes orm.Row
+    ) Result<i64, orm.StoreError> {
+        self.updateGuarded(table, self.keyFilter(table, $key), column, expected, $changes)
+    }
+
+    fn updateGuarded(
+        &self, table String, $filter own orm.Filter, column String, expected i64, $changes orm.Row
+    ) Result<i64, orm.StoreError> {
+        if expected == 9223372036854775807 return .Err(.InvalidVersion)
+        const next = expected + 1
+        var patch = changes
+        patch.Set(text.Copy(column), orm.Value { Kind = .Integer Integer = next })
+        const matched = self.UpdateWhere(table, $patch, versionFilter($filter, column, expected)) else failure {
+            return .Err(failure)
+        }
+        if matched == 0 return .Err(.ConcurrencyConflict)
+        .Ok(next)
+    }
+
+    fn DeleteVersioned(
+        &self, table String, $key orm.Value, column String, expected i64
+    ) Result<void, orm.StoreError> {
+        self.deleteGuarded(table, self.keyFilter(table, $key), column, expected)
+    }
+
+    fn deleteGuarded(
+        &self, table String, $filter own orm.Filter, column String, expected i64
+    ) Result<void, orm.StoreError> {
+        const matched = self.DeleteWhere(table, versionFilter($filter, column, expected)) else failure {
+            return .Err(failure)
+        }
+        if matched == 0 return .Err(.ConcurrencyConflict)
+        .Ok
+    }
+}
+
+fn versionFilter($filter own orm.Filter, column String, expected i64) own orm.Filter {
+    const version = orm.Where(orm.Condition {
+        Column = text.Copy(column)
+        Operator = .Equal
+        Value = orm.Value { Kind = .Integer Integer = expected }
+    })
+    orm.And($filter, $version)
+}

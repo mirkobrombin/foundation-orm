@@ -1,0 +1,52 @@
+package orm.postgresql
+
+import orm
+
+methods Provider {
+    fn WriteComposite(
+        &self, table String, &key orm.CompositeKey, $write orm.CompositeWrite
+    ) Result<Option<i64>, orm.StoreError> {
+        match write {
+            Insert(row): {
+                var inserted = row
+                inserted.Apply(key.Values())
+                self.insertRow(table, $inserted) else failure { return .Err(failure) }
+                .Ok(.None)
+            }
+            Update(update): {
+                const orm.CompositeUpdate { Changes Guard } = update
+                self.updateComposite(table, key.Filter(), $Changes, $Guard)
+            }
+            Delete(guard): {
+                self.deleteComposite(table, key.Filter(), $guard) else failure { return .Err(failure) }
+                .Ok(.None)
+            }
+        }
+    }
+
+    fn updateComposite(
+        &self, table String, $filter own orm.Filter, $changes orm.Row, $guard Option<orm.RowVersion>
+    ) Result<Option<i64>, orm.StoreError> {
+        match guard {
+            Some(version): {
+                const next = self.updateGuarded(
+                    table, $filter, version.Column, version.Expected, $changes
+                ) else failure { return .Err(failure) }
+                .Ok(.Some(next))
+            }
+            None: {
+                self.updateRequired(table, $changes, $filter) else failure { return .Err(failure) }
+                .Ok(.None)
+            }
+        }
+    }
+
+    fn deleteComposite(
+        &self, table String, $filter own orm.Filter, $guard Option<orm.RowVersion>
+    ) Result<void, orm.StoreError> {
+        match guard {
+            Some(version): self.deleteGuarded(table, $filter, version.Column, version.Expected)
+            None: self.deleteRequired(table, $filter)
+        }
+    }
+}

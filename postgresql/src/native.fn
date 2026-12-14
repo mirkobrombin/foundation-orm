@@ -28,3 +28,4 @@ extern c fn changedRows(result *const void) *const u8 as PQcmdTuples
 
 extern c fn unescapeBytea(value *const u8, size *usize) *u8 as PQunescapeBytea
 extern c fn freeMemory(data *void) void as PQfreemem
+extern c fn transactionStatus(connection *const void) i32 as PQtransactionStatus

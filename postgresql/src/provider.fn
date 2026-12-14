@@ -1,0 +1,185 @@
+package orm.postgresql
+
+import orm
+import std.collections
+import std.text
+
+struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter {
+    connection own Connection
+    primaryKeys orm.Row
+
+    fn PrimaryKey(&self, $table String, $column String) void {
+        self.primaryKeys.Set($table, orm.Value { Kind = .Text Text = column })
+    }
+
+    fn Schema(&self, statement String) Result<void, orm.StoreError> {
+        const executed = self.connection.Execute(statement, collections.NewList<Option<String>>()) else failure {
+            return .Err(storeError($failure))
+        }
+        if executed.Columns() != 0 return .Err(.InvalidStatement)
+        .Ok
+    }
+
+    fn Execute(
+        &self, table String, &filter orm.Filter, page orm.Page
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        var query = orm.SelectFrom(text.Copy(table))
+        query.Where(filter.Copy())
+        query.Page = page
+        self.Select($query)
+    }
+
+    fn Select(&self, $query orm.SelectQuery) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const sql = orm.CompileSelectChecked(.PostgreSQL, $query) else failure { return .Err(.UnsupportedQuery) }
+        const rows = self.connection.ExecuteFragment($sql) else failure { return .Err(failure) }
+        rows.ReadRows()
+    }
+
+    fn Find(&self, table String, $key orm.Value) Result<Option<orm.Row>, orm.StoreError> {
+        self.findWhere(table, self.keyFilter(table, $key))
+    }
+
+    fn FindComposite(&self, table String, &key orm.CompositeKey) Result<Option<orm.Row>, orm.StoreError> {
+        self.findWhere(table, key.Filter())
+    }
+
+    fn Insert(&self, $table String, $key orm.Value, $row orm.Row) Result<void, orm.StoreError> {
+        var entity = row
+        entity.Set(self.keyColumn(table), $key)
+        self.insertRow(table, $entity)
+    }
+
+    fn InsertGenerated(
+        &self, $table String, $column String, $row orm.Row
+    ) Result<orm.Value, orm.StoreError> {
+        var entity = orm.NewRow()
+        var cells = orm.TakeCells($row)
+        while !cells.IsEmpty() {
+            match cells.PopFront() {
+                Some(cell): {
+                    const orm.Cell { Column Value } = cell
+                    if Column != column {
+                        entity.Set($Column, $Value)
+                    }
+                }
+                None: {}
+            }
+        }
+        const orm.SqlFragment { Text Parameters } = orm.CompileInsert(.PostgreSQL, table, $entity)
+        const result = self.connection.ExecuteFragment(orm.SqlFragment {
+            Text = Text + " RETURNING " + orm.SqlIdentifier(.PostgreSQL, column)
+            Parameters = Parameters
+        }) else failure { return .Err(failure) }
+        const record = result.ReadRow(0) else failure { return .Err(failure) }
+        var returned = record
+        match returned.Get(column) {
+            Some(found): .Ok($found)
+            None: .Err(.MissingKey)
+        }
+    }
+
+    fn Update(&self, table String, $key orm.Value, $changes orm.Row) Result<void, orm.StoreError> {
+        if changes.IsEmpty() return .Ok
+        self.updateRequired(table, $changes, self.keyFilter(table, $key))
+    }
+
+    fn Delete(&self, table String, $key orm.Value) Result<void, orm.StoreError> {
+        self.deleteRequired(table, self.keyFilter(table, $key))
+    }
+
+    fn UpdateWhere(&self, table String, $changes orm.Row, $filter own orm.Filter) Result<i64, orm.StoreError> {
+        const sql = orm.CompileUpdate(.PostgreSQL, table, $changes, $filter) else failure {
+            return match failure {
+                InvalidQuery(error): .Err(.UnsupportedQuery)
+                _: .Err(.InvalidStatement)
+            }
+        }
+        self.write($sql)
+    }
+
+    fn DeleteWhere(&self, table String, $filter own orm.Filter) Result<i64, orm.StoreError> {
+        const sql = orm.CompileDeleteChecked(.PostgreSQL, table, $filter) else failure { return .Err(.UnsupportedQuery) }
+        self.write($sql)
+    }
+
+    fn Upsert(&self, table String, $row orm.Row, targets [String], updates [String]) Result<i64, orm.StoreError> {
+        const sql = orm.CompileUpsert(.PostgreSQL, table, $row, targets, updates) else failure {
+            return .Err(.InvalidStatement)
+        }
+        self.write($sql)
+    }
+
+    fn Begin(&self) Result<void, orm.StoreError> {
+        const state = self.transactionState()
+        if state == 2 || state == 3 return .Err(.TransactionActive)
+        if state != 0 return .Err(.InvalidStatement)
+        self.Schema("BEGIN")
+    }
+
+    fn Commit(&self) Result<void, orm.StoreError> {
+        const state = self.transactionState()
+        if state == 0 return .Err(.NoTransaction)
+        if state != 2 return .Err(.InvalidStatement)
+        self.Schema("COMMIT")
+    }
+
+    fn Rollback(&self) Result<void, orm.StoreError> {
+        const state = self.transactionState()
+        if state == 0 return .Err(.NoTransaction)
+        if state != 2 && state != 3 return .Err(.InvalidStatement)
+        self.Schema("ROLLBACK")
+    }
+}
+
+fn OpenProvider(options String) Result<own Provider, orm.StoreError> {
+    const connection = Open(options) else failure { return .Err(storeError($failure)) }
+    .Ok(own Provider { connection = connection primaryKeys = orm.NewRow() })
+}
+
+methods Provider {
+    fn transactionState(self) i32 {
+        // SAFETY: the provider owns the live connection.
+        unsafe { return transactionStatus(self.connection.handle) }
+    }
+
+    fn keyColumn(&self, table String) String {
+        match self.primaryKeys.Get(table) {
+            Some(value): text.Copy(value.Text)
+            None: "id"
+        }
+    }
+
+    fn keyFilter(&self, table String, $key orm.Value) own orm.Filter {
+        orm.Where(orm.Condition { Column = self.keyColumn(table) Operator = .Equal Value = key })
+    }
+
+    fn findWhere(&self, table String, $filter own orm.Filter) Result<Option<orm.Row>, orm.StoreError> {
+        var predicate = filter
+        const rows = self.Execute(table, &predicate, orm.Page { Limit = 1 }) else failure { return .Err(failure) }
+        var selected = rows
+        .Ok(selected.PopFront())
+    }
+
+    fn insertRow(&self, table String, $row orm.Row) Result<void, orm.StoreError> {
+        const affected = self.write(orm.CompileInsert(.PostgreSQL, table, $row)) else failure { return .Err(failure) }
+        .Ok
+    }
+
+    fn write(&self, $statement orm.SqlFragment) Result<i64, orm.StoreError> {
+        const result = self.connection.ExecuteFragment($statement) else failure { return .Err(failure) }
+        const count = result.Affected() else failure { return .Err(storeError($failure)) }
+        .Ok(count)
+    }
+
+    fn updateRequired(&self, table String, $changes orm.Row, $filter own orm.Filter) Result<void, orm.StoreError> {
+        const count = self.UpdateWhere(table, $changes, $filter) else failure { return .Err(failure) }
+        if count == 0 return .Err(.MissingKey)
+        .Ok
+    }
+
+    fn deleteRequired(&self, table String, $filter own orm.Filter) Result<void, orm.StoreError> {
+        const count = self.DeleteWhere(table, $filter) else failure { return .Err(failure) }
+        if count == 0 return .Err(.MissingKey)
+        .Ok
+    }
+}
