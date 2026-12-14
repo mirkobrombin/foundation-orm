@@ -9,6 +9,7 @@ import std.text
 
 enum SeedFileError {
     Read(fs.HostError)
+    Write(fs.HostError)
     Parse(json.Error)
     Encode(json.WriteError)
     InvalidRows
@@ -19,6 +20,10 @@ enum SeedFileError {
 // Decodes an array of column-keyed seed rows while preserving omitted fields.
 fn DecodeSeedRows(source String, &schema Snapshot) Result<own collections.List<Row>, SeedFileError> {
     const parsed = json.Parse(source) else failure { return .Err(.Parse($failure)) }
+    decodeSeedItems($parsed, &schema)
+}
+
+fn decodeSeedItems($parsed json.Value, &schema Snapshot) Result<own collections.List<Row>, SeedFileError> {
     const items = match parsed {
         Array(rows): rows
         _: { return .Err(.InvalidRows) }

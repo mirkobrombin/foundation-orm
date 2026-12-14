@@ -52,3 +52,25 @@ fn seedFileModel() Snapshot {
     columns.PushFront(ColumnDef { Name = "payload" Type = .Bytes })
     Snapshot { Table = "items" Columns = columns }
 }
+
+test "seed ownership snapshots preserve the Go table shape and typed keys" {
+    const external = DecodeSeedSnapshot("{\"tables\":{\"items\":[{\"id\":9007199254740993}],\"other\":[]}}") else {
+        panic("cannot load Go seed state")
+    }
+    var state = external
+    var schema = seedFileModel()
+    const keys = state.TakeKeys(&schema) else { panic("cannot load previous keys") }
+    expect(keys.Len() == 1)
+    var states = collections.NewList<SeedState>()
+    states.PushFront(SeedState { Table = "items" Keys = keys })
+    const encoded = EncodeSeedSnapshot($states) else { panic("cannot encode seed state") }
+    const restored = DecodeSeedSnapshot(encoded) else { panic("cannot reload encoded keys") }
+    var next = restored
+    const saved = next.TakeKeys(&schema) else { panic("cannot recover encoded keys") }
+    var rows = saved
+    const only = match rows.PopFront() { Some(value): value None: { panic("missing key") } }
+    var row = only
+    expect(match row.Get("id") { Some(value): value.Integer == 9007199254740993 None: false })
+    const consumed = next.TakeKeys(&schema) else { panic("cannot pick absent keys") }
+    expect(consumed.IsEmpty())
+}

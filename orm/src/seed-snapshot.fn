@@ -1,0 +1,106 @@
+package orm
+
+import std.collections
+import std.format
+import std.fs
+import std.json
+import std.text
+
+struct SeedSnapshot {
+    Tables own json.Object
+
+    // Consumes the previous key list for one table without affecting other entries.
+    fn TakeKeys(&self, &schema Snapshot) Result<own collections.List<Row>, SeedFileError> {
+        match self.Tables.Take(schema.Table) {
+            Some(data): decodeSeedItems($data, &schema)
+            None: .Ok(collections.NewList<Row>())
+        }
+    }
+}
+
+fn DecodeSeedSnapshot(source String) Result<SeedSnapshot, SeedFileError> {
+    const parsed = json.Parse(source) else failure { return .Err(.Parse($failure)) }
+    const root = match parsed {
+        Object(fields): fields
+        _: { return .Err(.InvalidRows) }
+    }
+    var fields = root
+    match fields.Take("tables") {
+        Some(data): match data {
+            Object(tables): .Ok(SeedSnapshot { Tables = tables })
+            _: .Err(.InvalidRows)
+        }
+        None: .Err(.InvalidRows)
+    }
+}
+
+fn ReadSeedSnapshot(path String, limit u64) Result<SeedSnapshot, SeedFileError> {
+    const exists = fs.Exists(path) else failure { return .Err(.Read(failure)) }
+    if !exists return .Ok(SeedSnapshot { Tables = json.NewObject() })
+    const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    DecodeSeedSnapshot(source)
+}
+
+fn EncodeSeedSnapshot($states own collections.List<SeedState>) Result<String, SeedFileError> {
+    var pending = states
+    var tables = json.NewObject()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(state): {
+                const SeedState { Table Keys } = state
+                const keys = encodeSeedKeys($Keys) else failure { return .Err(failure) }
+                tables.Set($Table, .Array($keys)) else { return .Err(.InvalidRows) }
+            }
+            None: {}
+        }
+    }
+    var root = json.NewObject()
+    root.Set("tables", .Object($tables)) else { return .Err(.InvalidRows) }
+    const encoded = json.Stringify(.Object($root)) else failure { return .Err(.Encode($failure)) }
+    .Ok($encoded)
+}
+
+fn WriteSeedSnapshot(
+    path String, $states own collections.List<SeedState>, limit u64
+) Result<void, SeedFileError> {
+    const encoded = EncodeSeedSnapshot($states) else failure { return .Err(failure) }
+    fs.WriteTextAtomic(path, encoded, limit) else failure { return .Err(.Write(failure)) }
+    .Ok
+}
+
+fn encodeSeedKeys($keys own collections.List<Row>) Result<own json.Array, SeedFileError> {
+    var pending = keys
+    var entries = json.NewArray()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(key): {
+                var cells = TakeCells($key)
+                var fields = json.NewObject()
+                while !cells.IsEmpty() {
+                    match cells.PopFront() {
+                        Some(cell): {
+                            const Cell { Column Value } = cell
+                            const value = encodeSeedKey(Value)
+                            fields.Set($Column, $value) else { return .Err(.InvalidRows) }
+                        }
+                        None: {}
+                    }
+                }
+                entries.Add(.Object($fields))
+            }
+            None: {}
+        }
+    }
+    .Ok($entries)
+}
+
+fn encodeSeedKey(key Value) json.Value {
+    match key.Kind {
+        Null: .Null
+        Integer: .Number(format.I64(key.Integer))
+        Text: .Text(text.Copy(key.Text))
+        Boolean: .Bool(key.Boolean)
+        Float: .Number(format.F64(key.Float))
+        Binary: .Text(text.Copy(key.Text))
+    }
+}
