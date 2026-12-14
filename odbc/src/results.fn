@@ -1,0 +1,208 @@
+package orm.odbc
+
+import std.bytes
+import std.collections
+import std.parse
+import std.text
+
+struct ResultColumn {
+    Name String
+    Value Parameter
+}
+
+struct ResultRow {
+    Columns own collections.List<ResultColumn>
+}
+
+struct column {
+    Name String
+    DataType i16
+}
+
+struct readBuffer {
+    data *u8
+
+    fn drop(&self) void {
+        // SAFETY: this value owns one malloc buffer.
+        unsafe { release(self.data) }
+    }
+}
+
+methods Connection {
+    fn Query(
+        &self, sql String, $parameters own collections.List<Parameter>
+    ) Result<own collections.List<ResultRow>, Error> {
+        const prepared = self.prepare(sql) else failure { return .Err(failure) }
+        var buffers = collections.NewList<own binding>()
+        prepared.bind($parameters, &buffers) else failure {
+            discard prepared
+            return .Err(failure)
+        }
+        prepared.run() else failure {
+            discard prepared
+            return .Err(failure)
+        }
+        const rows = prepared.readRows()
+        discard prepared
+        rows
+    }
+}
+
+methods statement {
+    fn readRows(self) Result<own collections.List<ResultRow>, Error> {
+        const scratch = newReadBuffer() else failure { return .Err(failure) }
+        const definitions = self.describe(scratch) else failure { return .Err(failure) }
+        var columns = definitions
+        var rows = collections.NewList<ResultRow>()
+        var reading = true
+        while reading {
+            // SAFETY: the live statement remains positioned until the next iteration.
+            unsafe {
+                const fetched = fetchNext(self.handle)
+                if fetched == 100 {
+                    reading = false
+                    continue
+                }
+                if !succeeded(fetched) return .Err(diagnostic(3, self.handle, fetched))
+            }
+            const row = self.readRow(&columns, scratch) else failure { return .Err(failure) }
+            rows.PushFront($row)
+        }
+        .Ok(resultOrder($rows))
+    }
+
+    fn describe(self, buffer readBuffer) Result<own collections.List<column>, Error> {
+        var count i16 = 0
+        // SAFETY: resultColumns writes a fixed-width integer to the supplied pointer.
+        unsafe {
+            const status = resultColumns(self.handle, addressOf(count))
+            if !succeeded(status) return .Err(diagnostic(3, self.handle, status))
+        }
+        if count <= 0 return .Err(.NoResultSet)
+        var pending = collections.NewList<column>()
+        var index i32 = i32.From(count)
+        while index > 0 {
+            const ordinal = u16.From(index) else { return .Err(.InvalidText) }
+            const entry = self.describeColumn(ordinal, buffer) else failure { return .Err(failure) }
+            pending.PushFront($entry)
+            index -= 1
+        }
+        .Ok($pending)
+    }
+
+    fn describeColumn(self, ordinal u16, buffer readBuffer) Result<column, Error> {
+        // SAFETY: the name buffer is 4096 bytes and all other output slots match the ODBC ABI.
+        unsafe {
+            var nameLength i16 = 0
+            var dataType i16 = 0
+            var size usize = 0
+            var scale i16 = 0
+            var nullable i16 = 0
+            const status = describeColumn(
+                self.handle, ordinal, buffer.data, 4096, addressOf(nameLength), addressOf(dataType),
+                addressOf(size), addressOf(scale), addressOf(nullable)
+            )
+            if !succeeded(status) return .Err(diagnostic(3, self.handle, status))
+            if nameLength < 0 || nameLength >= 4096 return .Err(.InvalidText)
+            const length = u64.From(nameLength) else { return .Err(.InvalidText) }
+            const raw = bytes.CopyFromRaw(buffer.data, length) else { return .Err(.InvalidText) }
+            const name = raw.Text() else { return .Err(.InvalidText) }
+            return .Ok(column { Name = name DataType = dataType })
+        }
+    }
+
+    fn readRow(self, &columns collections.List<column>, buffer readBuffer) Result<ResultRow, Error> {
+        var read = collections.NewList<column>()
+        var fields = collections.NewList<ResultColumn>()
+        var index u16 = 1
+        while !columns.IsEmpty() {
+            match columns.PopFront() {
+                Some(definition): {
+                    const value = self.readValue(index, definition.DataType, buffer) else failure { return .Err(failure) }
+                    fields.PushFront(ResultColumn { Name = text.Copy(definition.Name) Value = value })
+                    read.PushFront($definition)
+                    index += 1
+                }
+                None: {}
+            }
+        }
+        while !read.IsEmpty() {
+            match read.PopFront() {
+                Some(definition): columns.PushFront($definition)
+                None: {}
+            }
+        }
+        .Ok(ResultRow { Columns = resultOrder($fields) })
+    }
+
+    fn readValue(self, ordinal u16, kind i16, buffer readBuffer) Result<Parameter, Error> {
+        const binary = kind == -2 || kind == -3 || kind == -4
+        const returned = self.readBytes(ordinal, binary, buffer) else failure { return .Err(failure) }
+        const data = match returned {
+            Some(found): found
+            None: { return .Ok(.Null) }
+        }
+        if binary return .Ok(.Binary($data))
+        const source = data.Text() else { return .Err(.InvalidText) }
+        if kind == -7 return .Ok(.Boolean(source == "1"))
+        if kind == -6 || kind == -5 || kind == 4 || kind == 5 {
+            const number = parse.I64(source) else { return .Err(.InvalidText) }
+            return .Ok(.Integer(number))
+        }
+        if kind == 2 || kind == 3 || kind == 6 || kind == 7 || kind == 8 {
+            const number = parse.F64(source) else { return .Err(.InvalidText) }
+            return .Ok(.Float(number))
+        }
+        .Ok(.Text($source))
+    }
+
+    fn readBytes(self, ordinal u16, binary bool, buffer readBuffer) Result<Option<own bytes.Bytes>, Error> {
+        const sourceType i16 = if binary { -2 } else { 1 }
+        const capacity i64 = if binary { 4096 } else { 4095 }
+        const opened = bytes.NewBuilder(2147483647) else { return .Err(.Allocation) }
+        var accumulated = opened
+        var reading = true
+        while reading {
+            // SAFETY: SQLGetData honors the buffer capacity for text and binary requests.
+            unsafe {
+                var indicator i64 = 0
+                const status = getData(self.handle, ordinal, sourceType, buffer.data, 4096, addressOf(indicator))
+                if status == 100 {
+                    reading = false
+                    continue
+                }
+                if !succeeded(status) return .Err(diagnostic(3, self.handle, status))
+                if indicator == -1 return .Ok(.None)
+                const partial = indicator == -4 || indicator > capacity
+                if partial && status != 1 return .Err(.InvalidText)
+                const length = u64.From(if partial { capacity } else { indicator }) else { return .Err(.InvalidText) }
+                const piece = bytes.CopyFromRaw(buffer.data, length) else { return .Err(.InvalidText) }
+                accumulated.Write(piece) else { return .Err(.Allocation) }
+                reading = partial
+            }
+        }
+        const data = accumulated.Finish() else { return .Err(.Allocation) }
+        .Ok(.Some($data))
+    }
+}
+
+fn newReadBuffer() Result<own readBuffer, Error> {
+    // SAFETY: the returned owner frees the allocation when the statement finishes.
+    unsafe {
+        const data = allocate(4096)
+        if isNull(data) return .Err(.Allocation)
+        return .Ok(own readBuffer { data = data })
+    }
+}
+
+fn resultOrder<T>($values own collections.List<T>) own collections.List<T> {
+    var pending = values
+    var rows = collections.NewList<T>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(value): rows.PushFront($value)
+            None: {}
+        }
+    }
+    rows
+}

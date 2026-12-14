@@ -25,3 +25,12 @@ extern c fn bindParameter(
     statement *void, ordinal u16, direction i16, sourceType i16, targetType i16,
     size usize, scale i16, data *void, capacity i64, indicator *i64
 ) i16 as SQLBindParameter
+
+extern c fn fetchNext(statement *void) i16 as SQLFetch
+extern c fn describeColumn(
+    statement *void, ordinal u16, name *u8, capacity i16, nameLength *i16, dataType *i16,
+    size *usize, scale *i16, nullable *i16
+) i16 as SQLDescribeCol
+extern c fn getData(
+    statement *void, ordinal u16, valueType i16, data *void, capacity i64, indicator *i64
+) i16 as SQLGetData

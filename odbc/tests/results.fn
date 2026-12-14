@@ -1,0 +1,39 @@
+package orm.odbc
+
+import std.collections
+import std.text
+
+test "ODBC reads typed and chunked rows without truncating values" {
+    const opened = Open("Driver=SQLite3;Database=:memory:") else { panic("cannot open the SQLite ODBC fixture") }
+    var connection = opened
+    const created = connection.Command("CREATE TABLE payloads (id BIGINT, label TEXT, payload BLOB, optional TEXT)") else {
+        panic("cannot create the ODBC result fixture")
+    }
+    const inserted = connection.Command("INSERT INTO payloads VALUES (9007199254740993, hex(zeroblob(4500)), " +
+        "CAST(X'00FF' || zeroblob(8195) || X'7F' AS BLOB), NULL)") else {
+        panic("cannot populate the ODBC result fixture")
+    }
+    const fetched = connection.Query("SELECT id, label, payload, optional FROM payloads", collections.NewList<Parameter>()) else {
+        panic("cannot fetch ODBC rows")
+    }
+    var rows = fetched
+    expect(rows.Len() == 1)
+    const result = match rows.PopFront() { Some(found): found None: { panic("missing ODBC row") } }
+    const ResultRow { Columns } = result
+    var fields = Columns
+    expect(match findColumn(&fields, "id") { Integer(value): value == 9007199254740993 _: false })
+    expect(match findColumn(&fields, "label") { Text(value): text.ByteLen(value) == 9000 _: false })
+    const payload = match findColumn(&fields, "payload") { Binary(bytes): bytes _: { panic("missing binary payload") } }
+    const length = payload.Len() else { panic("cannot read binary length") }
+    expect(length == 8198)
+    const marker = payload.At(8197) else { panic("cannot read trailing binary byte") }
+    expect(marker == 127)
+    expect(match findColumn(&fields, "optional") { Null: true _: false })
+}
+
+fn findColumn(&fields collections.List<ResultColumn>, name String) Parameter {
+    const row = match fields.PopFront() { Some(found): found None: { panic("missing result column") } }
+    const ResultColumn { Name Value } = row
+    expect(Name == name)
+    Value
+}
