@@ -1,0 +1,108 @@
+package orm
+
+import std.collections
+
+struct SaveHooks<S, E> {
+    BeforeEntry Option<fn(&S, &WorkItem) Result<void, E>> = .None
+    BeforeSave Option<fn(&S) Result<void, E>> = .None
+    AfterSave Option<fn(&S) Result<void, E>> = .None
+    AfterEntry Option<fn(&S, &WorkItem) Result<void, E>> = .None
+}
+
+enum SaveHookPhase {
+    BeforeEntry
+    BeforeSave
+    AfterSave
+    AfterEntry
+}
+
+struct SaveHookFailure<E> {
+    Phase SaveHookPhase
+    Entry Option<usize>
+    Error E
+}
+
+enum HookedSaveError<E> {
+    Hooks(own collections.List<SaveHookFailure<E>>)
+    Store(StoreError)
+}
+
+// Runs hooks for changed entries. After hooks see committed keys and versions.
+fn SaveAllWithHooks<S, E>(
+    &provider Provider, &items [WorkItem], &state S, $hooks SaveHooks<S, E>
+) Result<void, HookedSaveError<E>> {
+    const SaveHooks { BeforeEntry BeforeSave AfterSave AfterEntry } = hooks
+    var pending = pendingHookEntries(&items)
+    if pending.IsEmpty() return .Ok
+    match BeforeEntry {
+        Some(hook): {
+            const failures = runEntryHooks<S, E>(&items, &pending, &state, .BeforeEntry, hook)
+            if !failures.IsEmpty() return .Err(.Hooks($failures))
+        }
+        None: {}
+    }
+    runSaveHook<S, E>($BeforeSave, &state, .BeforeSave) else failure { return .Err($failure) }
+    SaveAll(&provider, &items) else failure { return .Err(.Store(failure)) }
+    runSaveHook<S, E>($AfterSave, &state, .AfterSave) else failure { return .Err($failure) }
+    match AfterEntry {
+        Some(hook): {
+            const failures = runEntryHooks<S, E>(&items, &pending, &state, .AfterEntry, hook)
+            if !failures.IsEmpty() return .Err(.Hooks($failures))
+        }
+        None: {}
+    }
+    .Ok
+}
+
+fn pendingHookEntries(&items [WorkItem]) own collections.List<usize> {
+    var indices = collections.NewList<usize>()
+    var index = len(items)
+    while index > 0 {
+        index -= 1
+        const patch = items[index].patch()
+        if pendingWork(items[index].Entry.state, patch) { indices.PushFront(index) }
+    }
+    indices
+}
+
+fn runEntryHooks<S, E>(
+    &items [WorkItem], &pending collections.List<usize>, &state S, phase SaveHookPhase, hook fn(&S, &WorkItem) Result<void, E>
+) own collections.List<SaveHookFailure<E>> {
+    var failures = collections.NewList<SaveHookFailure<E>>()
+    var visited = collections.NewList<usize>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(index): {
+                match hook(&state, &items[index]) {
+                    Ok: {}
+                    Err(error): failures.PushFront(SaveHookFailure<E> { Phase = phase Entry = .Some(index) Error = error })
+                }
+                visited.PushFront(index)
+            }
+            None: {}
+        }
+    }
+    while !visited.IsEmpty() {
+        match visited.PopFront() {
+            Some(index): pending.PushFront(index)
+            None: {}
+        }
+    }
+    inSqlOrder($failures)
+}
+
+fn runSaveHook<S, E>(
+    $callback Option<fn(&S) Result<void, E>>, &state S, phase SaveHookPhase
+) Result<void, HookedSaveError<E>> {
+    match callback {
+        Some(hook): {
+            hook(&state) else failure {
+                var errors = collections.NewList<SaveHookFailure<E>>()
+                errors.PushFront(SaveHookFailure<E> { Phase = phase Entry = .None Error = failure })
+                return .Err(.Hooks($errors))
+            }
+        }
+        None: {}
+    }
+    .Ok
+}

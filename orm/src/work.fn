@@ -41,13 +41,7 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
     var index usize = 0
     while index < len(items) {
         const patch = items[index].patch()
-        const pending = match items[index].Entry.state {
-            Added: true
-            Deleted: true
-            Unchanged: !patch.IsEmpty()
-            Detached: false
-        }
-        if pending {
+        if pendingWork(items[index].Entry.state, patch) {
             if !started {
                 provider.Begin() else failure { return .Err(failure) }
                 started = true
@@ -77,6 +71,15 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
         }
     }
     .Ok
+}
+
+fn pendingWork(state EntityState, patch Row) bool {
+    match state {
+        Added: true
+        Deleted: true
+        Unchanged: !patch.IsEmpty()
+        Detached: false
+    }
 }
 
 fn writeWork(&item WorkItem, &provider Provider, $patch Row) Result<writeEffect, StoreError> {

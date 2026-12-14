@@ -1,0 +1,97 @@
+package orm
+
+import std.text
+
+struct HookProbe { Order i32 = 0 }
+
+test "validation hooks report every invalid entry before the transaction" {
+    var provider = NewMemory()
+    const columns = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    var entries = [
+        Track("users", columns, AddGenerated("id", NewRow())),
+        Track("groups", columns, AddGenerated("id", NewRow()))
+    ]
+    var state = HookProbe {}
+    const hooks = SaveHooks<HookProbe, String> { BeforeEntry = .Some(rejectEntry) }
+    const result = SaveAllWithHooks<HookProbe, String>(&provider, &entries, &state, $hooks)
+    match result {
+        Err(error): match error {
+            Hooks(items): {
+                var failures = items
+                expect(failures.Len() == 2)
+                expect(match failures.PopFront() {
+                    Some(failure): failure.Error == "users"
+                    None: false
+                })
+                expect(match failures.PopFront() {
+                    Some(failure): failure.Error == "groups"
+                    None: false
+                })
+            }
+            _: { panic("expected validation errors") }
+        }
+        Ok: { panic("validation let invalid entries through") }
+    }
+    const found = provider.Find("users", Value { Kind = .Integer Integer = 1 }) else { panic("cannot check validation") }
+    expect(match found { None: true Some(row): false })
+}
+
+test "save hooks run in order and after hooks see the committed generated key" {
+    var provider = NewMemory()
+    const columns = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    var entries = [Track("users", columns, AddGenerated("id", NewRow()))]
+    var order = HookProbe {}
+    const hooks = SaveHooks<HookProbe, String> {
+        BeforeEntry = .Some(checkBeforeEntry)
+        BeforeSave = .Some(checkBeforeSave)
+        AfterSave = .Some(checkAfterSave)
+        AfterEntry = .Some(checkAfterEntry)
+    }
+    SaveAllWithHooks<HookProbe, String>(&provider, &entries, &order, $hooks) else { panic("cannot run save hooks") }
+    expect(order.Order == 4 && entries[0].Entry.Key.Integer == 1)
+
+    entries[0] = Track("users", columns, AddGenerated("id", NewRow()))
+    const after = SaveHooks<HookProbe, String> { AfterEntry = .Some(checkGeneratedKey) }
+    expect(match SaveAllWithHooks<HookProbe, String>(&provider, &entries, &order, $after) {
+        Ok: false
+        Err(error): match error { Hooks(failures): failures.Len() == 1 _: false }
+    })
+    expect(entries[0].Entry.Key.Integer == 2)
+    const found = provider.Find("users", Value { Kind = .Integer Integer = 2 }) else { panic("cannot check committed row") }
+    expect(match found { Some(row): true None: false })
+}
+
+fn rejectEntry(&state HookProbe, &item WorkItem) Result<void, String> {
+    .Err(text.Copy(item.Table))
+}
+
+fn checkBeforeEntry(&order HookProbe, &item WorkItem) Result<void, String> {
+    expect(order.Order == 0)
+    expect(match item.Entry.Key.Kind { Null: true _: false })
+    order.Order = 1
+    .Ok
+}
+
+fn checkBeforeSave(&order HookProbe) Result<void, String> {
+    expect(order.Order == 1)
+    order.Order = 2
+    .Ok
+}
+
+fn checkAfterSave(&order HookProbe) Result<void, String> {
+    expect(order.Order == 2)
+    order.Order = 3
+    .Ok
+}
+
+fn checkAfterEntry(&order HookProbe, &item WorkItem) Result<void, String> {
+    expect(order.Order == 3 && item.Entry.Key.Integer == 1)
+    order.Order = 4
+    .Ok
+}
+
+fn checkGeneratedKey(&state HookProbe, &item WorkItem) Result<void, String> {
+    expect(item.Entry.Key.Integer == 2)
+    expect(match item.Entry.State() { Unchanged: true _: false })
+    .Err("post-commit failure")
+}
