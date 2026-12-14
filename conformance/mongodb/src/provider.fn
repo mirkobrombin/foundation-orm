@@ -1,0 +1,16 @@
+package orm.conformance.mongodb
+
+import orm.conformance
+import orm.mongodb
+import std.env
+
+fn RunMongoDBConformance() Result<void, String> {
+    const configured = env.Get("ORM_MONGODB_TEST_URI") else { return .Err("Cannot read MongoDB fixture URI") }
+    const uri = match configured {
+        Some(value): value
+        None: { return .Err("Set ORM_MONGODB_TEST_URI for the native MongoDB conformance tests") }
+    }
+    const opened = mongodb.OpenProvider(uri, "orm_conformance") else { return .Err("Cannot open MongoDB conformance provider") }
+    var provider = opened
+    conformance.CheckDocumentProvider(&provider, true)
+}

@@ -1,0 +1,8 @@
+package orm.conformance
+
+import orm
+
+test "Memory passes the document provider contract" {
+    var store = orm.NewMemory()
+    CheckDocumentProvider(&store, true) else message { panic(message) }
+}

@@ -1,0 +1,5 @@
+package orm.conformance.mongodb
+
+test "MongoDB passes the document provider contract" {
+    RunMongoDBConformance() else message { panic(message) }
+}

@@ -1,0 +1,8 @@
+format foundation.package/v1
+name orm.conformance
+version 0.1.0
+language 1
+fcs strict
+source src
+test_source tests
+dependency orm 0.1.0 path ../orm

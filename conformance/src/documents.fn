@@ -1,0 +1,108 @@
+package orm.conformance
+
+import orm
+import std.text
+
+// Checks an empty document store against the shared ORM behavior.
+fn CheckDocumentProvider(&provider orm.Provider, transactions bool) Result<void, String> {
+    checkCRUD(&provider) else failure { return .Err($failure) }
+    checkFilters(&provider) else failure { return .Err($failure) }
+    checkTransactions(&provider, transactions)
+}
+
+fn checkCRUD(&provider orm.Provider) Result<void, String> {
+    const table = "conformance_crud"
+    const key = integer(1)
+    provider.Insert(text.Copy(table), key.Copy(), document(30)) else { return .Err("CRUD insert failed") }
+    const initial = provider.Find(table, key.Copy()) else { return .Err("CRUD lookup failed") }
+    if !matches($initial, 30) return .Err("CRUD lookup returned the wrong fields")
+    var patch = orm.NewRow()
+    patch.Set("age", integer(31))
+    provider.Update(table, key.Copy(), $patch) else { return .Err("CRUD update failed") }
+    const updated = provider.Find(table, key.Copy()) else { return .Err("CRUD updated lookup failed") }
+    if !matches($updated, 31) return .Err("Partial update lost unchanged fields")
+    provider.Delete(table, key.Copy()) else { return .Err("CRUD delete failed") }
+    const deleted = provider.Find(table, key.Copy()) else { return .Err("CRUD deleted lookup failed") }
+    if !missing($deleted) return .Err("Deleted record still exists")
+    .Ok
+}
+
+fn checkFilters(&provider orm.Provider) Result<void, String> {
+    const table = "conformance_filter"
+    var index i64 = 1
+    while index <= 20 {
+        provider.Insert(text.Copy(table), integer(index), document(9 + index)) else { return .Err("Filter fixture insert failed") }
+        index += 1
+    }
+    var notNull = orm.Where(orm.IsNotNull(orm.Field<orm.Row, i64> { Column = "age" }))
+    const present = provider.Execute(table, &notNull, orm.Page {}) else { return .Err("IS NOT NULL failed") }
+    if present.Len() != 20 return .Err("IS NOT NULL omitted non-null ages")
+    var isNull = orm.Where(orm.IsNull(orm.Field<orm.Row, i64> { Column = "age" }))
+    const absent = provider.Execute(table, &isNull, orm.Page {}) else { return .Err("IS NULL failed") }
+    if !absent.IsEmpty() return .Err("IS NULL selected a non-null age")
+    var older = orm.Where(orm.IntegerCondition(orm.Gt(orm.Field<orm.Row, i64> { Column = "age" }, 20)))
+    const page = provider.Execute(table, &older, orm.Page { Offset = 2 Limit = 5 }) else { return .Err("Paged query failed") }
+    var rows = page
+    if rows.Len() != 5 return .Err("Paged query returned the wrong number of rows")
+    while !rows.IsEmpty() {
+        match rows.PopFront() {
+            Some(found): {
+                var row = found
+                const matched = match row.Get("age") { Some(value): value.Integer > 20 None: false }
+                if !matched return .Err("Paged query returned a row outside its filter")
+            }
+            None: {}
+        }
+    }
+    .Ok
+}
+
+fn checkTransactions(&provider orm.Provider, enabled bool) Result<void, String> {
+    const table = "conformance_tx"
+    if !enabled {
+        provider.Begin() else { return .Ok }
+        discard provider.Rollback()
+        return .Err("Provider without transactions accepted Begin")
+    }
+    provider.Begin() else { return .Err("Transaction could not begin") }
+    provider.Insert(text.Copy(table), integer(10), document(1)) else {
+        discard provider.Rollback()
+        return .Err("Transactional insert failed")
+    }
+    provider.Rollback() else { return .Err("Transaction rollback failed") }
+    const aborted = provider.Find(table, integer(10)) else { return .Err("Lookup after rollback failed") }
+    if !missing($aborted) return .Err("Rolled-back write is still visible")
+    provider.Begin() else { return .Err("Second transaction could not begin") }
+    provider.Insert(text.Copy(table), integer(11), document(2)) else {
+        discard provider.Rollback()
+        return .Err("Second transactional insert failed")
+    }
+    provider.Commit() else {
+        discard provider.Rollback()
+        return .Err("Transaction commit failed")
+    }
+    const saved = provider.Find(table, integer(11)) else { return .Err("Lookup after commit failed") }
+    if !matches($saved, 2) return .Err("Committed write is missing or incorrect")
+    .Ok
+}
+
+fn missing($found Option<orm.Row>) bool {
+    match found { Some(row): false None: true }
+}
+
+fn matches($loaded Option<orm.Row>, age i64) bool {
+    var row = match loaded { Some(found): found None: { return false } }
+    const name = match row.Get("name") { Some(value): value.Text == "Alice" None: false }
+    name && match row.Get("age") { Some(value): value.Integer == age None: false }
+}
+
+fn document(age i64) orm.Row {
+    var row = orm.NewRow()
+    row.Set("name", orm.Value { Kind = .Text Text = "Alice" })
+    row.Set("age", integer(age))
+    row
+}
+
+fn integer(value i64) orm.Value {
+    orm.Value { Kind = .Integer Integer = value }
+}
