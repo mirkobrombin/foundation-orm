@@ -63,3 +63,44 @@ test "composite column order changes recreate the index" {
     const create = match operations.PopFront() { Some(op): op None: panic("missing create") }
     expect(match create { CreateIndex(index): index.Name == "user_role" && index.Members.Len() == 2 _: false })
 }
+
+test "unordered legacy indexes upgrade without a spurious recreation" {
+    const legacy = [
+        IndexMember { Name = "user_role" Column = "role_id" },
+        IndexMember { Name = "user_role" Column = "user_id" Unique = true }
+    ]
+    const current = [
+        IndexMember { Name = "user_role" Column = "user_id" Position = 1 },
+        IndexMember { Name = "user_role" Column = "role_id" Position = 2 Unique = true }
+    ]
+    const spaced = [
+        IndexMember { Name = "user_role" Column = "user_id" Position = 3 },
+        IndexMember { Name = "user_role" Column = "role_id" Position = 9 Unique = true }
+    ]
+    const old = DiffIndexes(legacy, current) else failure { panic("legacy index failed") }
+    const renumbered = DiffIndexes(current, spaced) else failure { panic("renumbered index failed") }
+    expect(old.IsEmpty() && renumbered.IsEmpty())
+}
+
+test "index validation rejects mixed and negative positions" {
+    const mixed = [
+        IndexMember { Name = "idx" Column = "a" },
+        IndexMember { Name = "idx" Column = "b" Position = 1 }
+    ]
+    const invalid = [
+        IndexMember { Name = "idx" Column = "a" Position = -1 },
+        IndexMember { Name = "idx" Column = "b" Position = 1 }
+    ]
+    expect(match ValidateIndexes(mixed) {
+        Ok: false
+        Err(error): match error { MixedPositions: true _: false }
+    })
+    expect(match ValidateIndexes(invalid) {
+        Ok: false
+        Err(error): match error { NegativePosition: true _: false }
+    })
+
+    const parsed = ParseIndexSpec("user:role:-2")
+    expect(parsed.Name == "user:role" && parsed.Position == -2)
+    expect(IndexName("users", "name", "", true) == "uniq_users_name")
+}
