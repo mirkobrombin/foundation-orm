@@ -10,12 +10,24 @@ enum EntityState {
     Detached
 }
 
+enum writeEffect {
+    NoEffect
+    GeneratedKey(Value)
+    Version(i64)
+}
+
 struct Entry {
     Key Value
     Entity Row
     snapshot Row
     state EntityState
     generatedColumn String = ""
+    versionColumn String = ""
+
+    // Compares future updates and deletes with the loaded integer version.
+    fn GuardVersion(&self, $column String) void {
+        self.versionColumn = column
+    }
 
     fn Remove(&self) void {
         self.state = match self.state {
@@ -38,47 +50,89 @@ struct Entry {
         }
     }
 
-    fn write(&self, &provider Provider, table String, columns [ColumnDef]) Result<Option<Value>, StoreError> {
+    fn write(&self, &provider Provider, table String, columns [ColumnDef]) Result<writeEffect, StoreError> {
         const patch = if isUnchanged(self.state) { self.changes(columns) } else { NewRow() }
         self.writePrepared(&provider, table, $patch)
     }
 
-    fn writePrepared(&self, &provider Provider, table String, $patch Row) Result<Option<Value>, StoreError> {
+    fn writePrepared(&self, &provider Provider, table String, $patch Row) Result<writeEffect, StoreError> {
         match self.state {
             Added: {
                 if self.generatedColumn != "" {
                     const key = provider.InsertGenerated(
                         text.Copy(table), text.Copy(self.generatedColumn), self.Entity.Copy()
                     ) else failure { return .Err(failure) }
-                    return .Ok(.Some($key))
+                    return .Ok(.GeneratedKey($key))
                 }
                 provider.Insert(text.Copy(table), self.Key.Copy(), self.Entity.Copy()) else failure {
                     return .Err(failure)
                 }
             }
             Deleted: {
+                if self.versionColumn != "" {
+                    const version = self.loadedVersion() else failure { return .Err(failure) }
+                    provider.DeleteVersioned(table, self.Key.Copy(), self.versionColumn, version) else failure {
+                        return .Err(failure)
+                    }
+                    return .Ok(.NoEffect)
+                }
                 provider.Delete(table, self.Key.Copy()) else failure { return .Err(failure) }
             }
             Detached: {}
             Unchanged: {
-                if patch.IsEmpty() return .Ok(.None)
+                if patch.IsEmpty() return .Ok(.NoEffect)
+                if self.versionColumn != "" {
+                    const expected = self.loadedVersion() else failure { return .Err(failure) }
+                    const version = provider.UpdateVersioned(
+                        table, self.Key.Copy(), self.versionColumn, expected, $patch
+                    ) else failure {
+                        return .Err(failure)
+                    }
+                    return .Ok(.Version(version))
+                }
                 provider.Update(table, self.Key.Copy(), $patch) else failure { return .Err(failure) }
             }
         }
-        .Ok(.None)
+        .Ok(.NoEffect)
     }
 
     fn changes(&self, columns [ColumnDef]) Row {
         var original = replace self.snapshot with NewRow()
-        const changes = ChangedFields(&original, &self.Entity, columns)
+        const excluded = text.Copy(self.versionColumn)
+        const changes = changedFieldsExcept(&original, &self.Entity, columns, excluded)
         self.snapshot = original
         changes
     }
 
-    fn applyKey(&self, $key Value) void {
-        const column = text.Copy(self.generatedColumn)
-        self.Entity.Set($column, key.Copy())
-        self.Key = key
+    fn loadedVersion(&self) Result<i64, StoreError> {
+        const column = text.Copy(self.versionColumn)
+        const value = match self.snapshot.Get(column) {
+            Some(found): found
+            None: { return .Err(.InvalidVersion) }
+        }
+        match value.Kind {
+            Integer: .Ok(value.Integer)
+            _: .Err(.InvalidVersion)
+        }
+    }
+
+    fn applyEffect(&self, $effect writeEffect) void {
+        match effect {
+            GeneratedKey(key): {
+                self.Entity.Set(text.Copy(self.generatedColumn), key.Copy())
+                self.Key = key
+            }
+            Version(token): self.Entity.Set(text.Copy(self.versionColumn), Value { Kind = .Integer Integer = token })
+            NoEffect: {
+                if self.versionColumn != "" && isUnchanged(self.state) {
+                    const column = text.Copy(self.versionColumn)
+                    match self.snapshot.Get(column) {
+                        Some(value): self.Entity.Set($column, $value)
+                        None: {}
+                    }
+                }
+            }
+        }
     }
 
     fn accept(&self) void {
@@ -114,9 +168,9 @@ fn AddGenerated($column String, $entity Row) Entry {
     }
 }
 
-struct generatedKey {
+struct acceptedWrite {
     index usize
-    key Value
+    effect writeEffect
 }
 
 // Flushes tracked entries for one model and accepts their snapshots after commit.
@@ -134,16 +188,13 @@ fn Save(
     if index == len(entries) return .Ok
 
     provider.Begin() else failure { return .Err(failure) }
-    var generated = collections.NewList<generatedKey>()
+    var effects = collections.NewList<acceptedWrite>()
     while index < len(entries) {
         const assigned = entries[index].write(&provider, table, columns) else failure {
             discard provider.Rollback()
             return .Err(failure)
         }
-        match assigned {
-            Some(key): generated.PushFront(generatedKey { index = index key = key })
-            None: {}
-        }
+        effects.PushFront(acceptedWrite { index = index effect = assigned })
         index += 1
     }
     provider.Commit() else failure {
@@ -151,11 +202,11 @@ fn Save(
         return .Err(failure)
     }
 
-    while !generated.IsEmpty() {
-        match generated.PopFront() {
+    while !effects.IsEmpty() {
+        match effects.PopFront() {
             Some(assigned): {
-                const generatedKey { index as entryIndex key } = assigned
-                entries[entryIndex].applyKey($key)
+                const acceptedWrite { index as entryIndex effect } = assigned
+                entries[entryIndex].applyEffect($effect)
             }
             None: {}
         }

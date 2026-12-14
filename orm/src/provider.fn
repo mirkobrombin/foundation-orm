@@ -13,6 +13,9 @@ enum StoreError {
     UnsupportedValue
     UnsupportedQuery
     InvalidStatement
+    ConcurrencyConflict
+    InvalidVersion
+    VersionedWritesUnsupported
 }
 
 contract Provider {
@@ -33,6 +36,28 @@ contract Provider {
 
     fn Update(&self, table String, $key Value, $changes Row) Result<void, StoreError>
     fn Delete(&self, table String, $key Value) Result<void, StoreError>
+
+    fn UpdateVersioned(
+        &self, table String, $key Value, column String, expected i64, $changes Row
+    ) Result<i64, StoreError> {
+        discard table
+        discard key
+        discard column
+        discard expected
+        discard changes
+        .Err(.VersionedWritesUnsupported)
+    }
+
+    fn DeleteVersioned(
+        &self, table String, $key Value, column String, expected i64
+    ) Result<void, StoreError> {
+        discard table
+        discard key
+        discard column
+        discard expected
+        .Err(.VersionedWritesUnsupported)
+    }
+
     fn Begin(&self) Result<void, StoreError>
     fn Commit(&self) Result<void, StoreError>
     fn Rollback(&self) Result<void, StoreError>

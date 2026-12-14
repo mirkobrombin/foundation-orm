@@ -1,0 +1,68 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite detects stale updates and deletes and accepts versions only after commit" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE documents (id INTEGER PRIMARY KEY, title TEXT, version INTEGER NOT NULL)") else failure {
+        panic("cannot create documents")
+    }
+    provider.Schema("INSERT INTO documents VALUES (1, 'draft', 1), (2, 'second', 1)") else failure {
+        panic("cannot seed documents")
+    }
+    const columns = [
+        orm.ColumnDef { Name = "title" Type = .Text },
+        orm.ColumnDef { Name = "version" Type = .Integer }
+    ]
+    var first = [loadVersioned(&provider, 1)]
+    const stale = loadVersioned(&provider, 1)
+    const staleDelete = loadVersioned(&provider, 1)
+    first[0].Entity.Set("title", orm.Value { Kind = .Text Text = "published" })
+    orm.Save(&provider, "documents", columns, &first) else failure { panic("cannot save current document") }
+    expect(versionToken(&first[0]) == 2)
+    orm.Save(&provider, "documents", columns, &first) else failure { panic("cannot save unchanged entry") }
+    expect(versionToken(&first[0]) == 2)
+
+    var work = [
+        orm.Track("documents", columns, loadVersioned(&provider, 2)),
+        orm.Track("documents", columns, $stale)
+    ]
+    work[0].Entry.Entity.Set("title", orm.Value { Kind = .Text Text = "pending" })
+    work[1].Entry.Entity.Set("title", orm.Value { Kind = .Text Text = "stale" })
+    expect(match orm.SaveAll(&provider, &work) {
+        Ok: false
+        Err(error): match error { ConcurrencyConflict: true _: false }
+    })
+    expect(versionToken(&work[0].Entry) == 1)
+    expect(versionToken(&work[1].Entry) == 1)
+    var second = loadVersioned(&provider, 2)
+    expect(versionToken(&second) == 1)
+    expect(match second.Entity.Get("title") { Some(value): value.Text == "second" None: false })
+
+    var deleting = [$staleDelete]
+    deleting[0].Remove()
+    expect(match orm.Save(&provider, "documents", columns, &deleting) {
+        Ok: false
+        Err(error): match error { ConcurrencyConflict: true _: false }
+    })
+    first[0].Remove()
+    orm.Save(&provider, "documents", columns, &first) else failure { panic("cannot delete current document") }
+    const removed = provider.Find("documents", orm.Value { Kind = .Integer Integer = 1 }) else failure {
+        panic("cannot check deletion")
+    }
+    expect(match removed { None: true Some(row): false })
+}
+
+fn loadVersioned(&provider Provider, id i64) orm.Entry {
+    const result = orm.FindEntry(&provider, "documents", orm.Value { Kind = .Integer Integer = id }) else failure {
+        panic("cannot load document")
+    }
+    var entry = match result { Some(found): found None: { panic("document does not exist") } }
+    entry.GuardVersion("version")
+    entry
+}
+
+fn versionToken(&entry orm.Entry) i64 {
+    match entry.Entity.Get("version") { Some(value): value.Integer None: -1 }
+}

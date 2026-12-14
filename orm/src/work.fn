@@ -16,7 +16,9 @@ struct WorkItem {
         while !self.columns.IsEmpty() {
             match self.columns.PopFront() {
                 Some(column): {
-                    recordChange(&snapshot, &self.Entry.Entity, column, &changes)
+                    if column.Name != self.Entry.versionColumn || self.Entry.versionColumn == "" {
+                        recordChange(&snapshot, &self.Entry.Entity, column, &changes)
+                    }
                     staged.PushFront($column)
                 }
                 None: {}
@@ -32,14 +34,9 @@ fn Track($table String, columns [ColumnDef], $entry Entry) WorkItem {
     WorkItem { Table = table Entry = entry columns = copyColumns(columns) }
 }
 
-struct AcceptedWork {
-    index usize
-    key Option<Value>
-}
-
 // Saves work for all models together. The caller chooses the order for related writes.
 fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
-    var prepared = collections.NewList<AcceptedWork>()
+    var prepared = collections.NewList<acceptedWrite>()
     var started = false
     var index usize = 0
     while index < len(items) {
@@ -59,7 +56,7 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
                 discard provider.Rollback()
                 return .Err(failure)
             }
-            prepared.PushFront(AcceptedWork { index = index key = result })
+            prepared.PushFront(acceptedWrite { index = index effect = result })
         }
         index += 1
     }
@@ -72,11 +69,8 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
     while !prepared.IsEmpty() {
         match prepared.PopFront() {
             Some(work): {
-                const AcceptedWork { index as entryIndex key } = work
-                match key {
-                    Some(value): items[entryIndex].Entry.applyKey($value)
-                    None: {}
-                }
+                const acceptedWrite { index as entryIndex effect } = work
+                items[entryIndex].Entry.applyEffect($effect)
                 items[entryIndex].Entry.accept()
             }
             None: {}
@@ -85,7 +79,7 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
     .Ok
 }
 
-fn writeWork(&item WorkItem, &provider Provider, $patch Row) Result<Option<Value>, StoreError> {
+fn writeWork(&item WorkItem, &provider Provider, $patch Row) Result<writeEffect, StoreError> {
     const table = text.Copy(item.Table)
     item.Entry.writePrepared(&provider, table, $patch)
 }

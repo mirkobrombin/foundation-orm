@@ -24,6 +24,8 @@ Load an entry with `FindEntry`, edit it with `EditEntity`, and pass the entries
 for that model to `Save`. Use `Track` and `SaveAll` to write entries from several
 models in one transaction. A save skips unchanged entries, writes only changed
 columns and accepts snapshots and generated keys after commit.
+On SQLite, call `entry.GuardVersion("version")` to protect updates and deletes
+with the loaded integer version. A stale write returns `ConcurrencyConflict`.
 
 Use `QueryEntities` for typed filtered reads. `SelectEntities` decodes
 structured queries with a mapper for the selected columns. On SQLite,

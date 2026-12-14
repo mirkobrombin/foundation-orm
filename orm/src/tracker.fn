@@ -4,10 +4,16 @@ import std.text
 
 // Builds the partial update by comparing an entity with its loaded snapshot.
 fn ChangedFields(&snapshot Row, &entity Row, columns [ColumnDef]) Row {
+    changedFieldsExcept(&snapshot, &entity, columns, "")
+}
+
+fn changedFieldsExcept(&snapshot Row, &entity Row, columns [ColumnDef], excluded String) Row {
     var changes = NewRow()
     var index usize = 0
     while index < len(columns) {
-        recordChange(&snapshot, &entity, columns[index], &changes)
+        if columns[index].Name != excluded || excluded == "" {
+            recordChange(&snapshot, &entity, columns[index], &changes)
+        }
         index += 1
     }
     changes
