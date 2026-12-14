@@ -1,0 +1,48 @@
+package orm
+
+import std.text
+
+// Identifies a model variant stored in a shared table.
+struct Discriminator {
+    Column String
+    Tag String
+
+    // Adds the discriminator test to an existing query filter.
+    fn Restrict(self, $filter own Filter) own Filter {
+        And($filter, Where(Condition {
+            Column = text.Copy(self.Column)
+            Operator = .Equal
+            Value = Value { Kind = .Text Text = text.Copy(self.Tag) }
+        }))
+    }
+}
+
+// Adds a variant under a client-assigned key and forces its discriminating value.
+fn AddVariant(
+    $key Value, keyColumn String, variant Discriminator, $entity Row
+) Result<Entry, StoreError> {
+    const identity = variantKey($key, keyColumn, variant) else failure { return .Err(failure) }
+    .Ok(AddComposite($identity, $entity))
+}
+
+// Tracks a row only when both the key and discriminator match.
+fn FindVariantEntry(
+    &provider Provider, table String, $key Value, keyColumn String, variant Discriminator
+) Result<Option<Entry>, StoreError> {
+    const identity = variantKey($key, keyColumn, variant) else failure { return .Err(failure) }
+    FindCompositeEntry(&provider, table, $identity)
+}
+
+fn variantKey($key Value, keyColumn String, variant Discriminator) Result<CompositeKey, StoreError> {
+    if keyColumn == "" || variant.Column == "" || keyColumn == variant.Column {
+        return .Err(.InvalidStatement)
+    }
+    match key.Kind {
+        Null: { return .Err(.MissingKey) }
+        _: {}
+    }
+    var parts = NewRow()
+    parts.Set(text.Copy(keyColumn), $key)
+    parts.Set(text.Copy(variant.Column), Value { Kind = .Text Text = text.Copy(variant.Tag) })
+    .Ok(CompositeKey { parts = parts })
+}

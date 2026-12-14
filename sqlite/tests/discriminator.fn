@@ -1,0 +1,70 @@
+package orm.sqlite
+
+import orm
+
+test "single-table variants bind the declared tag on insert and scope writes" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE payments (id INTEGER PRIMARY KEY, kind TEXT, label TEXT)") else failure {
+        panic("cannot create payments")
+    }
+    const columns = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "kind" Type = .Text },
+        orm.ColumnDef { Name = "label" Type = .Text }
+    ]
+    const card = orm.Discriminator { Column = "kind" Tag = "card" }
+    const wire = orm.Discriminator { Column = "kind" Tag = "wire" }
+    const first = orm.AddVariant(paymentID(1), "id", card, payment("wire", "first")) else failure {
+        panic("cannot attach card")
+    }
+    const second = orm.AddVariant(paymentID(2), "id", wire, payment("card", "second")) else failure {
+        panic("cannot attach wire")
+    }
+    var entries = [$first, $second]
+    orm.Save(&provider, "payments", columns, &entries) else failure { panic("cannot insert variants") }
+
+    var onlyCards = card.Restrict(orm.All())
+    const matches = provider.Execute("payments", &onlyCards, orm.Page {}) else failure {
+        panic("cannot query cards")
+    }
+    expect(matches.Len() == 1)
+    expect(match orm.FindVariantEntry(&provider, "payments", paymentID(1), "id", wire) {
+        Ok(entry): match entry { None: true Some(value): false }
+        Err(error): false
+    })
+
+    const loaded = orm.FindVariantEntry(&provider, "payments", paymentID(1), "id", card) else failure {
+        panic("cannot load card")
+    }
+    const found = match loaded { Some(entry): entry None: { panic("missing card") } }
+    var tracked = [$found]
+    tracked[0].Entity.Set("label", orm.Value { Kind = .Text Text = "changed" })
+    orm.Save(&provider, "payments", columns, &tracked) else failure { panic("cannot update card") }
+    tracked[0].Entity.Set("kind", orm.Value { Kind = .Text Text = "wire" })
+    expect(match orm.Save(&provider, "payments", columns, &tracked) {
+        Ok: false
+        Err(error): match error { KeyChanged: true _: false }
+    })
+    tracked[0].Remove()
+    orm.Save(&provider, "payments", columns, &tracked) else failure { panic("cannot delete card") }
+    expect(match orm.FindVariantEntry(&provider, "payments", paymentID(1), "id", card) {
+        Ok(entry): match entry { None: true Some(value): false }
+        Err(error): false
+    })
+    expect(match orm.FindVariantEntry(&provider, "payments", paymentID(2), "id", wire) {
+        Ok(entry): match entry { None: false Some(value): true }
+        Err(error): false
+    })
+}
+
+fn paymentID(id i64) orm.Value {
+    orm.Value { Kind = .Integer Integer = id }
+}
+
+fn payment($kind String, $label String) orm.Row {
+    var row = orm.NewRow()
+    row.Set("kind", orm.Value { Kind = .Text Text = kind })
+    row.Set("label", orm.Value { Kind = .Text Text = label })
+    row
+}
