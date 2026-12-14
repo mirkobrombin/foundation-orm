@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root orm.postgresql 0.1.0
+target linux
+native c orm_postgresql - sha256:f1e4e34515eaeb78c4682c203f198c0c9f4ded2841c4b9cf80060449324eeebd

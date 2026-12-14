@@ -1,0 +1,170 @@
+package orm.postgresql
+
+import std.bytes
+import std.collections
+import std.text
+
+enum Error {
+    Allocation
+    InvalidText
+    ConnectionFailed
+    InvalidColumn
+    InvalidRow
+    Native(i32)
+    Statement(String)
+}
+
+struct Connection {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: this connection owns the libpq handle.
+        unsafe { close(self.handle) }
+    }
+
+    // Runs one extended-protocol statement with separate nullable text parameters.
+    fn Execute(
+        &self, sql String, $parameters own collections.List<Option<String>>
+    ) Result<own ResultSet, Error> {
+        const allocated = prepareParameters($parameters) else failure { return .Err(failure) }
+        var arguments = allocated
+        const command = copyText(sql) else failure { return .Err(failure) }
+        // SAFETY: libpq only reads the buffers during this call. The result is allocated separately.
+        unsafe {
+            const result = run(
+                self.handle, command, arguments.count, null<*const u32>(),
+                pointerCast<*const *const u8>(arguments.values), null<*const i32>(), null<*const i32>(), 0
+            )
+            release(command)
+            if isNull(result) return .Err(.ConnectionFailed)
+            const status = resultStatus(result)
+            if status == 1 || status == 2 return .Ok(own ResultSet { handle = result })
+            const state = readCString(errorField(result, 67))
+            clear(result)
+            return match state {
+                Ok(code): .Err(.Statement($code))
+                Err(failure): .Err(.Native(status))
+            }
+        }
+    }
+}
+
+fn Open(options String) Result<own Connection, Error> {
+    const encoding = copyText("UTF8") else failure { return .Err(failure) }
+    const input = copyText(options) else failure {
+        // SAFETY: encoding is still owned here.
+        unsafe { release(encoding) }
+        return .Err(failure)
+    }
+    // SAFETY: inputs are NUL-terminated. Release the handle unless ownership is transferred.
+    unsafe {
+        const handle = connect(input)
+        release(input)
+        if isNull(handle) {
+            release(encoding)
+            return .Err(.ConnectionFailed)
+        }
+        const ready = connectionStatus(handle) == 0 && setEncoding(handle, encoding) == 0
+        release(encoding)
+        if !ready {
+            close(handle)
+            return .Err(.ConnectionFailed)
+        }
+        return .Ok(own Connection { handle = handle })
+    }
+}
+
+struct parameters {
+    values **u8
+    count i32
+    initialized usize = 0
+
+    fn drop(&self) void {
+        // SAFETY: only initialized slots may own malloc buffers; free also accepts null.
+        unsafe {
+            var index usize = 0
+            while index < self.initialized {
+                release(*(self.values + index))
+                index += 1
+            }
+            release(self.values)
+        }
+    }
+
+    fn set(&self, $value Option<String>) Result<void, Error> {
+        // SAFETY: the caller appends one slot for each entry of the preallocated list.
+        unsafe {
+            const slot = match value {
+                Some(data): {
+                    const input = copyText(data) else failure { return .Err(failure) }
+                    input
+                }
+                None: null<*u8>()
+            }
+            *(self.values + self.initialized) = slot
+        }
+        self.initialized += 1
+        .Ok
+    }
+}
+
+fn prepareParameters($parameters own collections.List<Option<String>>) Result<own parameters, Error> {
+    var pending = parameters
+    const count = pending.Len()
+    // SAFETY: calloc aligns the storage for pointers. The owned value releases it on every exit.
+    unsafe {
+        if count == 0 return .Ok(own parameters { values = null<**u8>() count = 0 })
+        const capacity = usize.From(count) else failure { return .Err(.Allocation) }
+        const slots = pointerCast<**u8>(allocateZeroed(capacity, sizeOf<*u8>()))
+        if isNull(slots) return .Err(.Allocation)
+        var arguments = own parameters { values = slots count = count }
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(value): {
+                    arguments.set($value) else failure { return .Err(failure) }
+                }
+                None: {}
+            }
+        }
+        return .Ok($arguments)
+    }
+}
+
+fn copyText(value String) Result<*u8, Error> {
+    const length = text.ByteLen(value)
+    var index u64 = 0
+    while index < length {
+        const byte = text.ByteAt(value, index) else failure { return .Err(.InvalidText) }
+        if byte == 0 return .Err(.InvalidText)
+        index += 1
+    }
+    const data = bytes.FromText(value)
+    // SAFETY: reserve enough space for the payload and the terminator.
+    unsafe {
+        const buffer = allocate(usize.From(length + 1))
+        if isNull(buffer) return .Err(.Allocation)
+        data.CopyToRaw(buffer, length + 1) else failure {
+            release(buffer)
+            return .Err(.InvalidText)
+        }
+        *(buffer + usize.From(length)) = 0
+        return .Ok(buffer)
+    }
+}
+
+fn readCString(value *const u8) Result<String, Error> {
+    // SAFETY: callers pass optional NUL-terminated libpq strings on a live result.
+    unsafe {
+        if isNull(value) return .Err(.InvalidText)
+        return readText(value, u64.From(cLength(value)))
+    }
+}
+
+fn readText(value *const u8, length u64) Result<String, Error> {
+    // SAFETY: callers provide a readable buffer of length bytes on a live result.
+    unsafe {
+        const data = bytes.CopyFromRaw(value, length) else failure { return .Err(.InvalidText) }
+        const decoded = data.Text() else failure { return .Err(.InvalidText) }
+        return .Ok($decoded)
+    }
+}

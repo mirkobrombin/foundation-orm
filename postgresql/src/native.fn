@@ -1,0 +1,27 @@
+package orm.postgresql
+
+extern c fn allocate(size usize) *u8 as malloc
+extern c fn allocateZeroed(count usize, size usize) *void as calloc
+extern c fn release(data *void) void as free
+extern c fn cLength(value *const u8) usize as strlen
+
+extern c fn connect(options *const u8) *void as PQconnectdb
+extern c fn connectionStatus(connection *const void) i32 as PQstatus
+extern c fn close(connection *void) void as PQfinish
+extern c fn setEncoding(connection *void, encoding *const u8) i32 as PQsetClientEncoding
+extern c fn run(
+    connection *void, sql *const u8, count i32, types *const u32,
+    values *const *const u8, lengths *const i32, formats *const i32, resultFormat i32
+) *void as PQexecParams
+
+extern c fn clear(result *void) void as PQclear
+extern c fn resultStatus(result *const void) i32 as PQresultStatus
+extern c fn errorField(result *const void, field i32) *const u8 as PQresultErrorField
+extern c fn countRows(result *const void) i32 as PQntuples
+extern c fn countColumns(result *const void) i32 as PQnfields
+extern c fn columnName(result *const void, column i32) *const u8 as PQfname
+extern c fn columnType(result *const void, column i32) u32 as PQftype
+extern c fn isNullValue(result *const void, row i32, column i32) i32 as PQgetisnull
+extern c fn getValue(result *const void, row i32, column i32) *const u8 as PQgetvalue
+extern c fn getLength(result *const void, row i32, column i32) i32 as PQgetlength
+extern c fn changedRows(result *const void) *const u8 as PQcmdTuples

@@ -1,0 +1,57 @@
+package orm.postgresql
+
+import std.parse
+
+struct ResultSet {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: this result owns the libpq handle.
+        unsafe { clear(self.handle) }
+    }
+
+    fn Rows(self) i32 {
+        // SAFETY: the result remains live for the duration of this call.
+        unsafe { return countRows(self.handle) }
+    }
+
+    fn Columns(self) i32 {
+        // SAFETY: the result remains live for the duration of this call.
+        unsafe { return countColumns(self.handle) }
+    }
+
+    fn Name(self, column i32) Result<String, Error> {
+        if column < 0 || column >= self.Columns() return .Err(.InvalidColumn)
+        // SAFETY: the column is within the live result and the name is copied.
+        unsafe { return readCString(columnName(self.handle, column)) }
+    }
+
+    fn Type(self, column i32) Result<u32, Error> {
+        if column < 0 || column >= self.Columns() return .Err(.InvalidColumn)
+        // SAFETY: the column is within the live result.
+        unsafe { return .Ok(columnType(self.handle, column)) }
+    }
+
+    fn Text(self, row i32, column i32) Result<Option<String>, Error> {
+        if row < 0 || row >= self.Rows() return .Err(.InvalidRow)
+        if column < 0 || column >= self.Columns() return .Err(.InvalidColumn)
+        // SAFETY: the coordinates are valid and libpq owns the buffer through the copy.
+        unsafe {
+            if isNullValue(self.handle, row, column) != 0 return .Ok(.None)
+            const data = getValue(self.handle, row, column)
+            const length = u64.From(getLength(self.handle, row, column)) else failure { return .Err(.InvalidText) }
+            const value = readText(data, length) else failure { return .Err(failure) }
+            return .Ok(.Some($value))
+        }
+    }
+
+    fn Affected(self) Result<i64, Error> {
+        // SAFETY: libpq owns this NUL-terminated string until the result is cleared.
+        unsafe {
+            const count = readCString(changedRows(self.handle)) else failure { return .Err(failure) }
+            if count == "" return .Ok(0)
+            const rows = parse.I64(count) else failure { return .Err(.InvalidText) }
+            return .Ok(rows)
+        }
+    }
+}
