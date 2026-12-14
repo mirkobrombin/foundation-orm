@@ -1,0 +1,46 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite qualifies typed predicates when joined tables share a column name" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, state TEXT, payload TEXT)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("CREATE TABLE teams (id INTEGER PRIMARY KEY, state TEXT, payload TEXT)") else failure {
+        panic("cannot create teams")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 'active', NULL), (2, 'active', NULL), (3, 'archived', NULL)") else failure {
+        panic("cannot seed items")
+    }
+    provider.Schema("INSERT INTO teams VALUES (1, 'cold', '{\"name\":\"a\"}'), (2, 'hot', '{}'), (3, 'cold', '{}')") else failure {
+        panic("cannot seed teams")
+    }
+
+    var query = orm.SelectFrom("items")
+    query.Select(orm.Selection { Field = orm.ColumnRef { Table = "items" Column = "id" } })
+    query.Join(orm.Join {
+        Table = "teams" Kind = .Inner
+        On = orm.CompareColumns(
+            orm.ColumnRef { Table = "items" Column = "id" }, .Equal,
+            orm.ColumnRef { Table = "teams" Column = "id" }
+        )
+    })
+    const states = ["cold"]
+    const active = orm.Where(orm.TextCondition(orm.Eq(orm.Field<mappedItem, String> {
+        Table = "items" Column = "state"
+    }, "active")))
+    const team = orm.In(orm.Texts(orm.Field<mappedItem, String> { Table = "teams" Column = "state" }, states))
+    const json = orm.JsonEq(orm.Field<mappedItem, String> {
+        Table = "teams" Column = "payload"
+    }, "name", orm.Value { Kind = .Text Text = "a" })
+    var filter = orm.And($active, orm.And($team, $json))
+    query.Where(filter.Copy())
+    const rows = orm.SelectEntities<mappedItem>(&provider, itemMapper {}, $query) else failure {
+        panic("cannot bind joined filters")
+    }
+    var selected = rows
+    expect(match selected.PopFront() { Some(item): item.Id == 1 None: false })
+    expect(selected.IsEmpty())
+}

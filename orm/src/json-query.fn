@@ -18,23 +18,23 @@ fn CompareJson(
 }
 
 fn JsonEq<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
-    const Field { Column } = field
-    CompareJson(ColumnRef { Column = Column }, $path, .Equal, $value)
+    const Field { Column Table } = field
+    CompareJson(ColumnRef { Column = Column Table = Table }, $path, .Equal, $value)
 }
 
 fn JsonNeq<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
-    const Field { Column } = field
-    CompareJson(ColumnRef { Column = Column }, $path, .NotEqual, $value)
+    const Field { Column Table } = field
+    CompareJson(ColumnRef { Column = Column Table = Table }, $path, .NotEqual, $value)
 }
 
 fn JsonGt<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
-    const Field { Column } = field
-    CompareJson(ColumnRef { Column = Column }, $path, .Greater, $value)
+    const Field { Column Table } = field
+    CompareJson(ColumnRef { Column = Column Table = Table }, $path, .Greater, $value)
 }
 
 fn JsonLt<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
-    const Field { Column } = field
-    CompareJson(ColumnRef { Column = Column }, $path, .Less, $value)
+    const Field { Column Table } = field
+    CompareJson(ColumnRef { Column = Column Table = Table }, $path, .Less, $value)
 }
 
 methods sqlFilterCompiler {

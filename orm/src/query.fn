@@ -6,6 +6,7 @@ import std.text
 // A typed column belongs to one entity and accepts values of one type.
 struct Field<T, V> {
     Column String
+    Table String = ""
 }
 
 enum Comparison {
@@ -74,13 +75,13 @@ fn likeText(value String, pattern String) bool {
 }
 
 fn IsNull<T, V>($field Field<T, V>) Condition {
-    const Field { Column } = field
-    Condition { Column = Column Operator = .IsNull Value = Value { Kind = .Null } }
+    const Field { Column Table } = field
+    Condition { Column = Column Table = Table Operator = .IsNull Value = Value { Kind = .Null } }
 }
 
 fn IsNotNull<T, V>($field Field<T, V>) Condition {
-    const Field { Column } = field
-    Condition { Column = Column Operator = .IsNotNull Value = Value { Kind = .Null } }
+    const Field { Column Table } = field
+    Condition { Column = Column Table = Table Operator = .IsNotNull Value = Value { Kind = .Null } }
 }
 
 struct Page {
@@ -90,6 +91,7 @@ struct Page {
 
 struct Condition {
     Column String
+    Table String = ""
     Operator Comparison
     Value Value
 
@@ -133,26 +135,26 @@ struct Condition {
 
 fn IntegerCondition<T>($predicate Predicate<T, i64>) Condition {
     const Predicate { Field Operator Value as literal } = predicate
-    const Field { Column } = Field
-    Condition { Column = Column Operator = Operator Value = Value { Kind = .Integer Integer = literal } }
+    const Field { Column Table } = Field
+    Condition { Column = Column Table = Table Operator = Operator Value = Value { Kind = .Integer Integer = literal } }
 }
 
 fn TextCondition<T>($predicate Predicate<T, String>) Condition {
     const Predicate { Field Operator Value as literal } = predicate
-    const Field { Column } = Field
-    Condition { Column = Column Operator = Operator Value = Value { Kind = .Text Text = literal } }
+    const Field { Column Table } = Field
+    Condition { Column = Column Table = Table Operator = Operator Value = Value { Kind = .Text Text = literal } }
 }
 
 fn FloatCondition<T>($predicate Predicate<T, f64>) Condition {
     const Predicate { Field Operator Value as literal } = predicate
-    const Field { Column } = Field
-    Condition { Column = Column Operator = Operator Value = Value { Kind = .Float Float = literal } }
+    const Field { Column Table } = Field
+    Condition { Column = Column Table = Table Operator = Operator Value = Value { Kind = .Float Float = literal } }
 }
 
 fn BooleanCondition<T>($predicate Predicate<T, bool>) Condition {
     const Predicate { Field Operator Value as literal } = predicate
-    const Field { Column } = Field
-    Condition { Column = Column Operator = Operator Value = Value { Kind = .Boolean Boolean = literal } }
+    const Field { Column Table } = Field
+    Condition { Column = Column Table = Table Operator = Operator Value = Value { Kind = .Boolean Boolean = literal } }
 }
 
 fn compareValues(left Value, right Value) Option<i32> {
@@ -203,6 +205,7 @@ struct FilterPair {
 
 struct Membership {
     Column String
+    Table String = ""
     Values own collections.List<Value>
     Negated bool = false
 
@@ -235,36 +238,36 @@ struct Membership {
 }
 
 fn Integers<T>($field Field<T, i64>, values [i64]) Membership {
-    const Field { Column } = field
+    const Field { Column Table } = field
     var candidates = collections.NewList<Value>()
     var index = len(values)
     while index > 0 {
         index -= 1
         candidates.PushFront(Value { Kind = .Integer Integer = values[index] })
     }
-    Membership { Column = Column Values = candidates }
+    Membership { Column = Column Table = Table Values = candidates }
 }
 
 fn Texts<T>($field Field<T, String>, values [String]) Membership {
-    const Field { Column } = field
+    const Field { Column Table } = field
     var candidates = collections.NewList<Value>()
     var index = len(values)
     while index > 0 {
         index -= 1
         candidates.PushFront(Value { Kind = .Text Text = text.Copy(values[index]) })
     }
-    Membership { Column = Column Values = candidates }
+    Membership { Column = Column Table = Table Values = candidates }
 }
 
 fn Booleans<T>($field Field<T, bool>, values [bool]) Membership {
-    const Field { Column } = field
+    const Field { Column Table } = field
     var candidates = collections.NewList<Value>()
     var index = len(values)
     while index > 0 {
         index -= 1
         candidates.PushFront(Value { Kind = .Boolean Boolean = values[index] })
     }
-    Membership { Column = Column Values = candidates }
+    Membership { Column = Column Table = Table Values = candidates }
 }
 
 fn In($set Membership) own Filter {
@@ -445,6 +448,7 @@ methods Filter {
             Predicate(condition): {
                 const copy = Where(Condition {
                     Column = text.Copy(condition.Column)
+                    Table = text.Copy(condition.Table)
                     Operator = condition.Operator
                     Value = condition.Value.Copy()
                 })
@@ -455,7 +459,7 @@ methods Filter {
                 var set = membership
                 const values = copyValues(&set.Values)
                 const copy = own Filter { Node = .Member(Membership {
-                        Column = text.Copy(set.Column) Values = values Negated = set.Negated
+                        Column = text.Copy(set.Column) Table = text.Copy(set.Table) Values = values Negated = set.Negated
                     }) }
                 self.Node = .Member($set)
                 copy

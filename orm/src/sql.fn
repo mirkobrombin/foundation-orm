@@ -155,7 +155,9 @@ struct sqlFilterCompiler {
     }
 
     fn predicate(&self, condition Condition) String {
-        const column = SqlIdentifier(self.dialect, condition.Column)
+        const column = columnSql(self.dialect, ColumnRef {
+            Table = text.Copy(condition.Table) Column = text.Copy(condition.Column)
+        })
         self.valuePredicate($column, condition.Operator, condition.Value.Copy())
     }
 
@@ -169,8 +171,8 @@ struct sqlFilterCompiler {
     }
 
     fn membership(&self, $membership Membership) String {
-        const Membership { Column Values Negated } = membership
-        const column = SqlIdentifier(self.dialect, Column)
+        const Membership { Column Table Values Negated } = membership
+        const column = columnSql(self.dialect, ColumnRef { Table = Table Column = Column })
         var values = Values
         if values.IsEmpty() {
             if Negated return column + " IS NOT NULL"
