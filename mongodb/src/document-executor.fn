@@ -1,0 +1,22 @@
+package orm.mongodb
+
+import orm
+
+methods Provider {
+    fn ApplyDocumentStep(&self, $step orm.DocumentStep) Result<void, orm.StoreError> {
+        const orm.DocumentStep { Kind Collection Field From To Fields Delimiter Value IndexName IndexKeys Unique } = step
+        match Kind {
+            BackfillField: self.backfillField(Collection, Field, $Value)
+            RenameField: self.renameField(Collection, From, To)
+            SplitField: self.transformDocuments(documentTransform {
+                Collection = Collection Field = Field Fields = Fields Delimiter = Delimiter Merge = false
+            })
+            MergeFields: self.transformDocuments(documentTransform {
+                Collection = Collection Field = Field Fields = Fields Delimiter = Delimiter Merge = true
+            })
+            CreateIndex: self.createDocumentIndex(Collection, IndexName, Unique, $IndexKeys)
+            DropIndex: self.dropDocumentIndex(Collection, IndexName)
+            Unknown(tag): .Ok
+        }
+    }
+}

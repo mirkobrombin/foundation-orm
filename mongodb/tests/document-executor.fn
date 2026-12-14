@@ -1,0 +1,55 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.env
+import std.fs
+import std.path
+import std.text
+
+test "MongoDB document migration runner records successful scripts and skips replay" {
+    var provider = fixtureProvider()
+    const configured = env.Get("TMPDIR") else { panic("cannot read test artifact directory") }
+    const parent = match configured { Some(value): value None: "." }
+    const directory = fs.CreateTempDirectory(parent, "mongo-history-") else { panic("cannot create history fixture") }
+    const file = path.Join(directory, ".history.json")
+    var history = orm.DocumentFileHistory { Path = text.Copy(file) Limit = 8192 }
+    provider.client.Insert("orm", "runner_docs", "{\"_id\":1,\"old\":\"A|B\"}") else {
+        panic("cannot seed document migration runner")
+    }
+
+    const body = "{\"id\":\"fixture_1\",\"name\":\"Fixture\",\"created_at\":\"2025-01-02T03:04:05Z\",\"steps\":[" +
+        "{\"type\":\"rename_field\",\"collection\":\"runner_docs\",\"from\":\"old\",\"to\":\"full\"}," +
+        "{\"type\":\"split_field\",\"collection\":\"runner_docs\",\"field\":\"full\",\"fields\":[\"first\",\"last\"],\"delimiter\":\"|\"}," +
+        "{\"type\":\"merge_fields\",\"collection\":\"runner_docs\",\"field\":\"combined\",\"fields\":[\"last\",\"first\"],\"delimiter\":\"-\"}," +
+        "{\"type\":\"create_index\",\"collection\":\"runner_docs\",\"index_name\":\"combined_idx\",\"index_keys\":{\"combined\":1}}]}"
+    const first = orm.ApplyDocumentMigrations(&provider, &history, migrationFixture(body)) else {
+        panic("cannot apply document migration")
+    }
+    expect(first == 1)
+    const result = provider.Find("runner_docs", orm.Value { Kind = .Integer Integer = 1 }) else {
+        panic("cannot read migrated document")
+    }
+    var row = match result { Some(value): value None: { panic("migrated document missing") } }
+    checkMongoValue(&row, "combined", orm.Value { Kind = .Text Text = "B-A" })
+    const replay = orm.ApplyDocumentMigrations(&provider, &history, migrationFixture(body)) else {
+        panic("cannot replay document migration")
+    }
+    expect(replay == 0)
+    const invalid = "{\"id\":\"fixture_2\",\"steps\":[{\"type\":\"drop_index\",\"collection\":\"runner_docs\",\"index_name\":\"unknown\"}]}"
+    expect(match orm.ApplyDocumentMigrations(&provider, &history, migrationFixture(invalid)) {
+        Ok(completed): false
+        Err(failure): match failure.Stage { ApplyStep: true _: false }
+    })
+    const failed = history.AppliedDocumentMigration("fixture_2") else { panic("cannot read failed migration history") }
+    expect(!failed)
+    fs.RemoveFile(file) else { panic("cannot remove history file") }
+    fs.RemoveEmptyDirectory(directory) else { panic("cannot remove history fixture") }
+}
+
+fn migrationFixture(source String) own collections.List<orm.DocumentMigration> {
+    const script = orm.DecodeDocumentMigration(source) else { panic("invalid document migration fixture") }
+    var pending = collections.NewList<orm.DocumentMigration>()
+    pending.PushFront($script)
+    pending
+}

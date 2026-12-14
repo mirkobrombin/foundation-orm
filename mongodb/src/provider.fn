@@ -6,7 +6,7 @@ import std.format
 import std.json
 import std.text
 
-struct Provider implements orm.Provider, orm.SelectReader {
+struct Provider implements orm.Provider, orm.SelectReader, orm.DocumentMigrationExecutor {
     client own Client
     database String
     keys orm.Row
