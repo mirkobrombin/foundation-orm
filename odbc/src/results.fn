@@ -54,21 +54,25 @@ methods statement {
         const definitions = self.describe(scratch) else failure { return .Err(failure) }
         var columns = definitions
         var rows = collections.NewList<ResultRow>()
-        var reading = true
-        while reading {
-            // SAFETY: the live statement remains positioned until the next iteration.
-            unsafe {
-                const fetched = fetchNext(self.handle)
-                if fetched == 100 {
-                    reading = false
-                    continue
-                }
-                if !succeeded(fetched) return .Err(diagnostic(3, self.handle, fetched))
+        while true {
+            const next = self.nextRow(&columns, scratch) else failure { return .Err(failure) }
+            match next {
+                Some(row): rows.PushFront($row)
+                None: { break }
             }
-            const row = self.readRow(&columns, scratch) else failure { return .Err(failure) }
-            rows.PushFront($row)
         }
         .Ok(resultOrder($rows))
+    }
+
+    fn nextRow(self, &columns collections.List<column>, buffer readBuffer) Result<Option<ResultRow>, Error> {
+        // SAFETY: the live statement remains positioned until the next fetch.
+        unsafe {
+            const fetched = fetchNext(self.handle)
+            if fetched == 100 return .Ok(.None)
+            if !succeeded(fetched) return .Err(diagnostic(3, self.handle, fetched))
+        }
+        const row = self.readRow(&columns, buffer) else failure { return .Err(failure) }
+        .Ok(.Some($row))
     }
 
     fn describe(self, buffer readBuffer) Result<own collections.List<column>, Error> {

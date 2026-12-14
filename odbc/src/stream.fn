@@ -1,0 +1,54 @@
+package orm.odbc
+
+import orm
+import std.collections
+
+methods Provider {
+    // Visits rows within the lifetime of the prepared ODBC statement.
+    fn Stream(
+        &self, $query orm.SelectQuery, visit fn($orm.Row) Result<bool, orm.StoreError>
+    ) Result<void, orm.StoreError> {
+        const sql = orm.CompileSelectChecked(self.dialect, $query) else { return .Err(.UnsupportedQuery) }
+        const orm.SqlFragment { Text Parameters } = sql
+        const bindings = providerParameters($Parameters) else failure { return .Err(failure) }
+        self.connection.stream(self.sql(Text), $bindings, visit)
+    }
+}
+
+methods Connection {
+    fn stream(
+        &self, sql String, $parameters own collections.List<Parameter>,
+        visit fn($orm.Row) Result<bool, orm.StoreError>
+    ) Result<void, orm.StoreError> {
+        const prepared = self.prepare(sql) else failure { return .Err(providerError($failure)) }
+        var buffers = collections.NewList<own binding>()
+        prepared.bind($parameters, &buffers) else failure {
+            discard prepared
+            return .Err(providerError($failure))
+        }
+        const result = prepared.visitRows(visit)
+        discard prepared
+        result
+    }
+}
+
+methods statement {
+    fn visitRows(self, visit fn($orm.Row) Result<bool, orm.StoreError>) Result<void, orm.StoreError> {
+        self.run() else failure { return .Err(providerError($failure)) }
+        const scratch = newReadBuffer() else failure { return .Err(providerError($failure)) }
+        const described = self.describe(scratch) else failure { return .Err(providerError($failure)) }
+        var columns = described
+        while true {
+            const next = self.nextRow(&columns, scratch) else failure { return .Err(providerError($failure)) }
+            match next {
+                Some(row): {
+                    const decoded = providerRow($row) else failure { return .Err(failure) }
+                    const advance = visit($decoded) else failure { return .Err(failure) }
+                    if !advance return .Ok
+                }
+                None: { return .Ok }
+            }
+        }
+        .Ok
+    }
+}
