@@ -1,0 +1,83 @@
+package orm
+
+import std.collections
+import std.format
+import std.text
+
+// Pairs a decoded related record with the value that links it to its owner.
+struct RelatedMatch<T> {
+    OwnerKey Value
+    Entity T
+}
+
+// Loads direct relations for a batch of owner keys with one filtered read.
+fn ReadRelatedBatch<T>(
+    &provider Provider, mapper Mapper<T>, owners [Value], relation Relation, $filter own Filter
+) Result<own collections.List<RelatedMatch<T>>, ReadError> {
+    const single = match relation.Kind {
+        OneToMany: false
+        ManyToMany: { return .Err(.Store(.UnsupportedQuery)) }
+        _: true
+    }
+    const keys = relatedKeys(owners)
+    if keys.IsEmpty() return .Ok(collections.NewList<RelatedMatch<T>>())
+
+    var filtered = And(In(Membership {
+        Column = text.Copy(relation.ForeignKey)
+        Values = keys
+    }), $filter)
+    const result = provider.Execute(relation.TargetTable, &filtered, Page {}) else failure {
+        return .Err(.Store(failure))
+    }
+    var rows = result
+    var related = collections.NewList<RelatedMatch<T>>()
+    var seen = NewRow()
+    while !rows.IsEmpty() {
+        match rows.PopFront() {
+            Some(row): {
+                var fields = row
+                const owner = match fields.Get(relation.ForeignKey) {
+                    Some(value): value
+                    None: { return .Err(.Mapping(.MissingColumn(text.Copy(relation.ForeignKey)))) }
+                }
+                if !single || newRelatedKey(&seen, owner) {
+                    const entity = mapper.Decode($fields) else failure { return .Err(.Mapping(failure)) }
+                    related.PushFront(RelatedMatch<T> { OwnerKey = owner Entity = entity })
+                }
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($related))
+}
+
+fn relatedKeys(values [Value]) own collections.List<Value> {
+    var seen = NewRow()
+    var keys = collections.NewList<Value>()
+    var index usize = 0
+    while index < len(values) {
+        if newRelatedKey(&seen, values[index]) {
+            keys.PushFront(values[index].Copy())
+        }
+        index += 1
+    }
+    inSqlOrder($keys)
+}
+
+fn newRelatedKey(&seen Row, value Value) bool {
+    const token = match value.Kind {
+        Null: { return false }
+        Integer: "i" + format.I64(value.Integer)
+        Text: "s" + text.Copy(value.Text)
+        Boolean: if value.Boolean { "true" } else { "false" }
+        Float: if value.Float == 0.0 { "f0" } else { "f" + format.F64(value.Float) }
+        Binary: "b" + text.Copy(value.Text)
+    }
+    match seen.Get(token) {
+        Some(found): false
+        None: {
+            seen.Set($token, Value { Kind = .Null })
+            true
+        }
+    }
+}

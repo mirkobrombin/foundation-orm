@@ -61,3 +61,47 @@ fn activeItems() own orm.Filter {
         Column = "active" Operator = .Equal Value = orm.Value { Kind = .Integer Integer = 1 }
     })
 }
+
+test "SQLite batches direct relation keys and keeps the target filter" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, group_id INTEGER, active INTEGER)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 7, 1), (2, 7, 1), (3, 8, 1), (4, 8, 0), (5, NULL, 1)") else failure {
+        panic("cannot seed items")
+    }
+    const owners = [
+        orm.Value { Kind = .Integer Integer = 7 },
+        orm.Value { Kind = .Integer Integer = 8 },
+        orm.Value { Kind = .Integer Integer = 7 },
+        orm.Value { Kind = .Null }
+    ]
+    var direct = orm.Relation {
+        Member = "items" Kind = .OneToMany TargetTable = "items" LocalKey = "id" ForeignKey = "group_id"
+        JoinTable = "" JoinLocalKey = "" JoinForeignKey = "" OnDelete = .Default
+    }
+    const loaded = orm.ReadRelatedBatch<mappedItem>(&provider, itemMapper {}, owners, direct, activeItems()) else {
+        panic("cannot load batch")
+    }
+    var matches = loaded
+    expect(matches.Len() == 3)
+    var grouped i64 = 0
+    var ids i64 = 0
+    while !matches.IsEmpty() {
+        match matches.PopFront() {
+            Some(item): {
+                grouped += item.OwnerKey.Integer
+                ids += item.Entity.Id
+            }
+            None: {}
+        }
+    }
+    expect(grouped == 22 && ids == 6)
+
+    direct.Kind = .OneToOne
+    const single = orm.ReadRelatedBatch<mappedItem>(&provider, itemMapper {}, owners, direct, activeItems()) else {
+        panic("cannot load single batch")
+    }
+    expect(single.Len() == 2)
+}
