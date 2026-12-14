@@ -94,6 +94,15 @@ order supplied:
 
 Each migration file has its own transaction and history entry.
 
+List saved migration IDs, inspect their status in an existing SQLite
+database, or render the operations without opening a database:
+
+```sh
+./orm-bin migrations list 001_add_label.json
+./orm-bin migrations list --database app.db 001_add_label.json
+./orm-bin migrations script postgres --files 001_add_label.json
+```
+
 ## Building
 
 Use Foundation 1.4.14. SQLite builds and tests require `libsqlite3`.

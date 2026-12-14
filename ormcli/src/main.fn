@@ -12,13 +12,21 @@ fn main(args [String]) i32 {
         "       orm database update <database> <id> <from-snapshot> <to-snapshot>\n" +
         "       orm database update <database> --files <migration> [migration ...]\n" +
         "       orm migrations add <id> <from-snapshot> <to-snapshot> <output>\n" +
-        "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n"
+        "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n" +
+        "       orm migrations script <dialect> --files <migration> [migration ...]\n" +
+        "       orm migrations list [--database <database>] <migration> [migration ...]\n"
     if len(args) == 1 && args[0] == "--help" {
         io.WriteStdoutText(usage) else { return 1 }
         return 0
     }
     if len(args) >= 4 && args[0] == "database" && args[1] == "check" {
         return checkDatabase(args)
+    }
+    if len(args) >= 3 && args[0] == "migrations" && args[1] == "list" {
+        return listMigrations(args)
+    }
+    if len(args) >= 5 && args[0] == "migrations" && args[1] == "script" && args[3] == "--files" {
+        return scriptMigrationFiles(args)
     }
     if len(args) == 5 && args[0] == "migrations" && args[1] == "script" {
         return migrationScript(args[2], args[3], args[4])

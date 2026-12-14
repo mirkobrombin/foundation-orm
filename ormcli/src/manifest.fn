@@ -1,0 +1,102 @@
+package ormcli
+
+import orm
+import orm.sqlite
+import std.collections
+import std.io
+import std.text
+
+fn loadMigrationFiles(
+    args [String], start usize
+) Result<own collections.List<orm.MigrationFile>, String> {
+    var pending = collections.NewList<orm.MigrationFile>()
+    var index = len(args)
+    while index > start {
+        index -= 1
+        const path = text.Copy(args[index])
+        const file = orm.ReadMigrationFile(path, 16777216) else failure {
+            return .Err("Could not read migration " + path + ".\n")
+        }
+        pending.PushFront($file)
+    }
+    .Ok($pending)
+}
+
+fn listMigrations(args [String]) i32 {
+    const withDatabase = args[2] == "--database"
+    if withDatabase && len(args) < 5 return reportError("A database and at least one migration are required.\n")
+    const first usize = if withDatabase { 4 } else { 2 }
+    const files = loadMigrationFiles(args, first) else message { return reportError(message) }
+    var pending = files
+    const history = if withDatabase {
+        const records = readMigrationHistory(args[3]) else message { return reportError(message) }
+        records
+    } else {
+        orm.NewRow()
+    }
+    var applied = history
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(migration): {
+                const status = if withDatabase {
+                    match applied.Get(migration.Id) {
+                        Some(value): " applied"
+                        None: " pending"
+                    }
+                } else {
+                    ""
+                }
+                io.WriteStdoutText(text.Copy(migration.Id) + status + "\n") else { return 1 }
+            }
+            None: {}
+        }
+    }
+    0
+}
+
+fn readMigrationHistory(database String) Result<orm.Row, String> {
+    const opened = sqlite.OpenReadOnlyProvider(database) else failure {
+        return .Err("Could not open SQLite database " + text.Copy(database) + ".\n")
+    }
+    var provider = opened
+    provider.Begin() else failure { return .Err("Could not begin SQLite history read.\n") }
+    const history = "_wormhole_migrations_history"
+    var lookup = orm.And(
+        orm.Where(orm.Condition {
+        Column = "name" Operator = .Equal Value = orm.Value { Kind = .Text Text = text.Copy(history) }
+    }),
+        orm.Where(orm.Condition {
+        Column = "type" Operator = .Equal Value = orm.Value { Kind = .Text Text = "table" }
+    })
+    )
+    const found = provider.Execute("sqlite_master", &lookup, orm.Page { Limit = 1 }) else failure {
+        return .Err("Could not check the SQLite migration history.\n")
+    }
+    var result = orm.NewRow()
+    if !found.IsEmpty() {
+        var all = orm.All()
+        const records = provider.Execute(history, &all, orm.Page {}) else failure {
+            return .Err("Could not read the SQLite migration history.\n")
+        }
+        var pending = records
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(row): {
+                    var fields = row
+                    match fields.Get("migration_id") {
+                        Some(value): {
+                            match value.Kind {
+                                Text: result.Set(text.Copy(value.Text), orm.Value { Kind = .Null })
+                                _: { return .Err("SQLite migration history contains an invalid migration ID.\n") }
+                            }
+                        }
+                        None: { return .Err("SQLite migration history is missing its migration ID column.\n") }
+                    }
+                }
+                None: {}
+            }
+        }
+    }
+    provider.Commit() else failure { return .Err("Could not complete the SQLite history read.\n") }
+    .Ok($result)
+}

@@ -18,16 +18,8 @@ fn updateDatabase(database String, id String, beforePath String, afterPath Strin
 
 fn updateFromFiles(args [String]) i32 {
     if args[2] == "" return reportError("A database path is required.\n")
-    var pending = collections.NewList<orm.MigrationFile>()
-    var index = len(args)
-    while index > 4 {
-        index -= 1
-        const path = text.Copy(args[index])
-        const file = orm.ReadMigrationFile(path, 16777216) else failure {
-            return reportError("Could not read migration " + path + ".\n")
-        }
-        pending.PushFront($file)
-    }
+    const files = loadMigrationFiles(args, 4) else message { return reportError(message) }
+    var pending = files
 
     const opened = openMigrationDatabase(args[2]) else message { return reportError(message) }
     var provider = opened
