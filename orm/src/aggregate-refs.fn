@@ -1,0 +1,58 @@
+package orm
+
+import std.text
+
+fn groupReference(dialect SqlDialect, source String, field ColumnRef) String {
+    const table = if field.Table == "" { text.Copy(source) } else { text.Copy(field.Table) }
+    columnSql(dialect, ColumnRef { Table = table Column = text.Copy(field.Column) })
+}
+
+fn knownSort(dialect SqlDialect, source String, field ColumnRef, &groups Row, &aliases Row) bool {
+    if field.Table == "" {
+        match aliases.Get(field.Column) {
+            Some(value): { return true }
+            None: {}
+        }
+    }
+    match groups.Get(groupReference(dialect, source, field)) { Some(value): true None: false }
+}
+
+methods sqlFilterCompiler {
+    fn writeHaving(&self, $filter own Filter, source String, &groups Row, &aliases Row) String {
+        const Filter { Node } = filter
+        match Node {
+            Predicate(condition): {
+                if condition.Table == "" {
+                    match aliases.Get(condition.Column) {
+                        Some(value): {
+                            return self.valuePredicate(text.Copy(value.Text), condition.Operator, condition.Value.Copy())
+                        }
+                        None: {}
+                    }
+                }
+                const field = ColumnRef { Table = text.Copy(condition.Table) Column = text.Copy(condition.Column) }
+                match groups.Get(groupReference(self.dialect, source, field)) {
+                    Some(value): {}
+                    None: { self.shapeError = .Some(.InvalidHavingReference) }
+                }
+                self.predicate(condition)
+            }
+            Pair(pair): {
+                const FilterPair { Left Right Logic } = pair
+                const left = self.writeHaving($Left, source, &groups, &aliases)
+                const right = self.writeHaving($Right, source, &groups, &aliases)
+                const separator = match Logic { And: " AND " Or: " OR " }
+                "(" + left + separator + right + ")"
+            }
+            All: "1 = 1"
+            Aggregate(expression): {
+                const sql = aggregateSql(self.dialect, expression.Function, expression.Field)
+                self.valuePredicate($sql, expression.Operator, expression.Value.Copy())
+            }
+            _: {
+                self.shapeError = .Some(.InvalidHavingReference)
+                "1 = 0"
+            }
+        }
+    }
+}

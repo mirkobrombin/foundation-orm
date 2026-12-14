@@ -1,0 +1,47 @@
+package orm
+
+test "HAVING aliases expand to aggregate expressions and keep the bind order" {
+    var query = groupedEntries()
+    query.Where(Where(Condition {
+        Column = "id" Operator = .Greater Value = Value { Kind = .Integer Integer = 0 }
+    }))
+    query.Having(And(
+            Where(Condition {
+        Column = "total" Operator = .Greater Value = Value { Kind = .Integer Integer = 2 }
+    }),
+            Where(Condition {
+        Table = "entries" Column = "kind" Operator = .Equal Value = Value { Kind = .Text Text = "paid" }
+    })
+        ))
+    query.OrderBy(Sort { Field = ColumnRef { Column = "total" } Descending = true })
+    expect(match CompileSelectChecked(.PostgreSQL, $query) {
+        Ok(sql): sql.Text == "SELECT \"kind\", COUNT(*) AS \"total\" FROM \"entries\" WHERE \"id\" > $1" +
+            " GROUP BY \"kind\" HAVING (COUNT(*) > $2 AND \"entries\".\"kind\" = $3) ORDER BY \"total\" DESC" &&
+            sql.Parameters.Len() == 3
+        Err(error): false
+    })
+}
+
+test "aggregate queries reject an undeclared HAVING alias and an ungrouped sort" {
+    var absent = groupedEntries()
+    absent.Having(Where(Condition {
+        Column = "missing" Operator = .Greater Value = Value { Kind = .Integer Integer = 0 }
+    }))
+    expect(match CompileSelectChecked(.SQLite, $absent) {
+        Ok(sql): false
+        Err(error): match error { InvalidHavingReference: true _: false }
+    })
+    var ungrouped = groupedEntries()
+    ungrouped.OrderBy(Sort { Field = ColumnRef { Column = "id" } })
+    expect(match CompileSelectChecked(.SQLite, $ungrouped) {
+        Ok(sql): false
+        Err(error): match error { InvalidAggregateSort: true _: false }
+    })
+}
+
+fn groupedEntries() SelectQuery {
+    var query = SelectFrom("entries")
+    query.GroupBy(ColumnRef { Column = "kind" })
+    query.Select(Selection { Field = ColumnRef { Column = "*" } Function = .Count Alias = "total" })
+    query
+}

@@ -124,6 +124,8 @@ enum QueryError {
     AggregateFieldRequired
     DuplicateAggregateAlias
     MixedAggregateProjection
+    InvalidHavingReference
+    InvalidAggregateSort
     SubqueryProjectionRequired
 }
 
@@ -139,8 +141,10 @@ methods sqlFilterCompiler {
         const hasOrder = !sorts.IsEmpty()
         const source = SqlIdentifier(self.dialect, Table)
         const base = if joins.IsEmpty() { "" } else { text.Copy(source) }
-        const selected = self.sqlProjection(inSqlOrder($columns), base)
-        const groupColumns = sqlGroups(self.dialect, inSqlOrder($groups))
+        var aliases = NewRow()
+        const selected = self.sqlProjection(inSqlOrder($columns), base, &aliases)
+        var groupedFields = NewRow()
+        const groupColumns = sqlGroups(self.dialect, inSqlOrder($groups), Table, &groupedFields)
         const grouped = if groupColumns == "" { "" } else { " GROUP BY " + text.Copy(groupColumns) }
         const projection = if selected.HasAggregate && !selected.HasPlain && groupColumns != "" {
             groupColumns + ", " + text.Copy(selected.Text)
@@ -152,7 +156,10 @@ methods sqlFilterCompiler {
         const prefix = selectPrefix(self.dialect, distinctRows, pageForPrefix)
         const joined = self.writeJoins(inSqlOrder($joins))
         const filtered = self.writeClause(" WHERE ", $where)
-        const filteredGroup = self.writeClause(" HAVING ", $having)
+        const filteredGroup = match having {
+            Some(filter): " HAVING " + self.writeHaving($filter, Table, &groupedFields, &aliases)
+            None: ""
+        }
         if !selected.HasAggregate && (grouped != "" || filteredGroup != "") {
             self.shapeError = .Some(.AggregateRequired)
         }
@@ -164,7 +171,7 @@ methods sqlFilterCompiler {
         if Distinct && hasSets {
             self.shapeError = .Some(.DistinctSetOperation)
         }
-        const sorted = self.sqlSorts(inSqlOrder($sorts))
+        const sorted = self.sqlSorts(inSqlOrder($sorts), selected.HasAggregate, Table, &groupedFields, &aliases)
         const tail = sqlPage(self.dialect, Page, hasOrder)
         head + compound + sorted + tail
     }
@@ -237,7 +244,7 @@ struct projectionSql {
 }
 
 methods sqlFilterCompiler {
-    fn sqlProjection(&self, $columns own collections.List<Selection>, base String) projectionSql {
+    fn sqlProjection(&self, $columns own collections.List<Selection>, base String, &aliases Row) projectionSql {
         var remaining = columns
         if remaining.IsEmpty() {
             const wildcard = if base == "" { "*" } else { text.Copy(base) + ".*" }
@@ -247,7 +254,6 @@ methods sqlFilterCompiler {
         var plain = false
         var aggregate = false
         var expressionSelected = false
-        var aliases = NewRow()
         while !remaining.IsEmpty() {
             match remaining.PopFront() {
                 Some(item): {
@@ -264,8 +270,9 @@ methods sqlFilterCompiler {
                             }
                             _: {
                                 aggregate = true
-                                self.checkAggregate(Function, Field, Alias, &aliases)
-                                aggregateSql(self.dialect, Function, Field)
+                                const aggregateText = aggregateSql(self.dialect, Function, Field)
+                                self.checkAggregate(Function, Field, Alias, aggregateText, &aliases)
+                                aggregateText
                             }
                         }
                     }
@@ -284,7 +291,7 @@ methods sqlFilterCompiler {
         projectionSql { Text = rendered HasAggregate = aggregate HasPlain = plain }
     }
 
-    fn checkAggregate(&self, function Aggregate, field ColumnRef, alias String, &aliases Row) void {
+    fn checkAggregate(&self, function Aggregate, field ColumnRef, alias String, sql String, &aliases Row) void {
         if field.Column == "" || field.Column == "*" {
             match function {
                 Count: {}
@@ -294,7 +301,7 @@ methods sqlFilterCompiler {
         if alias == "" return
         match aliases.Get(alias) {
             Some(value): { self.shapeError = .Some(.DuplicateAggregateAlias) }
-            None: aliases.Set(text.Copy(alias), Value { Kind = .Null })
+            None: aliases.Set(text.Copy(alias), Value { Kind = .Text Text = text.Copy(sql) })
         }
     }
 }
@@ -354,12 +361,13 @@ fn textOfClause(keyword String, $body String) String {
     text.Copy(keyword) + body
 }
 
-fn sqlGroups(dialect SqlDialect, $groups own collections.List<ColumnRef>) String {
+fn sqlGroups(dialect SqlDialect, $groups own collections.List<ColumnRef>, source String, &fields Row) String {
     var remaining = groups
     var rendered = ""
     while !remaining.IsEmpty() {
         match remaining.PopFront() {
             Some(column): {
+                fields.Set(groupReference(dialect, source, column), Value { Kind = .Null })
                 const prefix = if rendered == "" { "" } else { ", " }
                 rendered = rendered + prefix + columnSql(dialect, column)
             }
@@ -370,7 +378,9 @@ fn sqlGroups(dialect SqlDialect, $groups own collections.List<ColumnRef>) String
 }
 
 methods sqlFilterCompiler {
-    fn sqlSorts(&self, $sorts own collections.List<Sort>) String {
+    fn sqlSorts(
+        &self, $sorts own collections.List<Sort>, aggregate bool, source String, &fields Row, &aliases Row
+    ) String {
         var remaining = sorts
         var rendered = ""
         while !remaining.IsEmpty() {
@@ -383,7 +393,12 @@ methods sqlFilterCompiler {
                         Some(distance): self.vectorDistance($distance)
                         None: match Expression {
                             Some(expression): self.expression($expression)
-                            None: columnSql(self.dialect, Field)
+                            None: {
+                                if aggregate && !knownSort(self.dialect, source, Field, &fields, &aliases) {
+                                    self.shapeError = .Some(.InvalidAggregateSort)
+                                }
+                                columnSql(self.dialect, Field)
+                            }
                         }
                     }
                     rendered = rendered + prefix + value + direction
