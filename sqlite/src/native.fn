@@ -4,6 +4,7 @@ extern c fn allocate(size usize) *u8 as malloc
 extern c fn release(data *u8) void as free
 
 extern c fn openDatabase(path *const u8, db **void) i32 as sqlite3_open
+extern c fn openDatabaseWithFlags(path *const u8, db **void, flags i32, vfs *const u8) i32 as sqlite3_open_v2
 extern c fn closeDatabase(db *void) i32 as sqlite3_close_v2
 extern c fn prepareStatement(
     db *void,

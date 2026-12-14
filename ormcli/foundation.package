@@ -1,0 +1,8 @@
+format foundation.package/v1
+name ormcli
+version 0.1.0
+language 1
+fcs strict
+source src
+dependency orm 0.1.0 path ../orm
+dependency orm.sqlite 0.1.0 path ../sqlite

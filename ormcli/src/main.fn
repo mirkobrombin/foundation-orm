@@ -1,0 +1,76 @@
+package ormcli
+
+import orm
+import orm.sqlite
+import std.collections
+import std.format
+import std.io
+import std.text
+
+fn main(args [String]) i32 {
+    const usage = "Usage: orm database check <database> <snapshot> [snapshot ...]\n"
+    if len(args) == 1 && args[0] == "--help" {
+        io.WriteStdoutText(usage) else { return 1 }
+        return 0
+    }
+    if len(args) < 4 || args[0] != "database" || args[1] != "check" {
+        return reportError(usage)
+    }
+    checkDatabase(args)
+}
+
+fn checkDatabase(args [String]) i32 {
+    var expected = collections.NewList<orm.SchemaTable>()
+    var tables = orm.NewRow()
+    var index usize = 3
+    while index < len(args) {
+        const path = text.Copy(args[index])
+        const snapshot = orm.ReadSnapshot(path, 16777216) else failure {
+            return reportError("Could not read schema snapshot " + path + ".\n")
+        }
+        const table = text.Copy(snapshot.Table)
+        match tables.Get(table) {
+            Some(value): { return reportError("Duplicate schema snapshot for " + table + ".\n") }
+            None: tables.Set($table, orm.Value { Kind = .Null })
+        }
+        expected.PushFront(orm.DescribeSnapshot(.SQLite, $snapshot))
+        index += 1
+    }
+
+    const database = text.Copy(args[2])
+    const opened = sqlite.OpenReadOnlyProvider(database) else failure {
+        return reportError("Could not open SQLite database " + database + ".\n")
+    }
+    var provider = opened
+    provider.Begin() else { return reportError("Could not begin SQLite schema read.\n") }
+    const live = provider.DescribeSchema() else failure {
+        return reportError("Could not read SQLite schema for " + database + ".\n")
+    }
+    provider.Commit() else { return reportError("Could not complete SQLite schema read.\n") }
+    reportDrift(orm.DetectDrift($expected, $live))
+}
+
+fn reportDrift($result own collections.List<orm.Drift>) i32 {
+    var changes = result
+    if changes.IsEmpty() {
+        io.WriteStdoutText("No drift. The database matches the model snapshot.\n") else { return 1 }
+        return 0
+    }
+    const header = "Database has drifted from the snapshot (" + format.I32(changes.Len()) + " differences).\n"
+    io.WriteStderrText(header) else { return 1 }
+    while !changes.IsEmpty() {
+        match changes.PopFront() {
+            Some(drift): {
+                io.WriteStderrText("  - " + drift.Message() + "\n") else { return 1 }
+            }
+            None: {}
+        }
+    }
+    1
+}
+
+fn reportError(message String) i32 {
+    // Both the original error and a failed diagnostic use exit status 1.
+    discard io.WriteStderrText(message)
+    1
+}

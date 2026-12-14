@@ -1,4 +1,5 @@
 format foundation.workspace/v1
 member orm orm library
+member ormcli ormcli
 member ormdemo ormdemo
 member sqlite sqlite library

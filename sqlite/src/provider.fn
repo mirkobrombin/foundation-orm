@@ -138,7 +138,18 @@ struct Provider implements orm.Provider, orm.MigrationStore, orm.BulkWriter, orm
 
 fn OpenProvider(path String) Result<own Provider, orm.StoreError> {
     const connection = Open(path) else failure { return .Err(storeError(failure)) }
-    .Ok(own Provider { connection = connection primaryKeys = orm.NewRow() booleans = orm.NewRow() })
+    .Ok(providerWithConnection($connection))
+}
+
+// Opens an existing SQLite database in read-only mode.
+fn OpenReadOnlyProvider(path String) Result<own Provider, orm.StoreError> {
+    if path == "" || path == ":memory:" return .Err(.InvalidStatement)
+    const connection = openConnection(path, true) else failure { return .Err(storeError(failure)) }
+    .Ok(providerWithConnection($connection))
+}
+
+fn providerWithConnection($connection own Connection) own Provider {
+    own Provider { connection = connection primaryKeys = orm.NewRow() booleans = orm.NewRow() }
 }
 
 fn bindParameters(

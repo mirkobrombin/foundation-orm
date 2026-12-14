@@ -144,12 +144,21 @@ struct Statement {
 }
 
 fn Open(path String) Result<own Connection, Error> {
+    openConnection(path, false)
+}
+
+fn openConnection(path String, readOnly bool) Result<own Connection, Error> {
     const input = copyText(path, true) else failure { return .Err(failure) }
     // SAFETY: path is a NUL-terminated allocation and the output slot is writable.
     // SAFETY: The returned handle is closed on failure or transferred into the owner.
     unsafe {
         var handle = null<*void>()
-        const result = openDatabase(input, addressOf(handle))
+        const result = if readOnly {
+            const sqliteOpenReadOnly i32 = 1
+            openDatabaseWithFlags(input, addressOf(handle), sqliteOpenReadOnly, null<*const u8>())
+        } else {
+            openDatabase(input, addressOf(handle))
+        }
         release(input)
         if result != 0 {
             if !isNull(handle) {

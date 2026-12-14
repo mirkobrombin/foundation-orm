@@ -11,6 +11,7 @@ Its behavior is based on [go-wormhole](https://github.com/fabricatorsltd/go-worm
   statements and transactions.
 - `ormdemo` is an application that uses the public API to insert, load, edit, and
   save a model, then encode and re-diff its schema snapshot.
+- `ormcli` compares saved model snapshots with a live SQLite database.
 
 ## Using the packages
 
@@ -56,6 +57,17 @@ subqueries, and applies supported DDL with transactional migration history.
 
 The SQL compiler renders PostgreSQL, MySQL, and SQL Server dialects alongside
 SQLite. PostgreSQL vector ordering compiles to parameterized pgvector SQL.
+
+## Check a database
+
+Pass one snapshot file per expected table. The command opens SQLite in
+read-only mode and exits with status 1 when it reports drift or cannot check
+the database.
+
+```sh
+foundationc build ormcli -o orm-bin
+./orm-bin database check app.db users.json groups.json
+```
 
 ## Building
 
