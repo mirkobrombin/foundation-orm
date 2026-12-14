@@ -1,0 +1,62 @@
+package orm
+
+import std.text
+
+enum KeyError {
+    CompositeKeyRequired
+    MissingColumn(String)
+    NullColumn(String)
+    DuplicateColumn(String)
+}
+
+// Stores all primary-key components in model order.
+struct CompositeKey {
+    parts Row
+
+    // Matches every component of the key.
+    fn Filter(&self) own Filter {
+        var parts = inSqlOrder(TakeCells(self.parts.Copy()))
+        var predicate = match parts.PopFront() {
+            Some(cell): keyCondition($cell)
+            None: { panic("composite key contains no columns") }
+        }
+        while !parts.IsEmpty() {
+            match parts.PopFront() {
+                Some(cell): { predicate = And($predicate, keyCondition($cell)) }
+                None: {}
+            }
+        }
+        predicate
+    }
+}
+
+// Reads each primary-key column from a row and rejects incomplete keys.
+fn ReadCompositeKey(columns [ColumnDef], &row Row) Result<CompositeKey, KeyError> {
+    var parts = NewRow()
+    var index usize = 0
+    while index < len(columns) {
+        if columns[index].PrimaryKey {
+            const name = text.Copy(columns[index].Name)
+            match parts.Get(name) {
+                Some(existing): { return .Err(.DuplicateColumn($name)) }
+                None: {}
+            }
+            const value = match row.Get(name) {
+                Some(found): found
+                None: { return .Err(.MissingColumn($name)) }
+            }
+            match value.Kind {
+                Null: { return .Err(.NullColumn($name)) }
+                _: parts.Set($name, $value)
+            }
+        }
+        index += 1
+    }
+    if parts.Len() < 2 return .Err(.CompositeKeyRequired)
+    .Ok(CompositeKey { parts = parts })
+}
+
+fn keyCondition($component Cell) own Filter {
+    const Cell { Column Value } = component
+    Where(Condition { Column = Column Operator = .Equal Value = Value })
+}

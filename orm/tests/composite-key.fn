@@ -1,0 +1,34 @@
+package orm
+
+test "composite keys bind all declared columns in order and reject incomplete values" {
+    const columns = [
+        ColumnDef { Name = "tenant" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "id" Type = .Text PrimaryKey = true },
+        ColumnDef { Name = "label" Type = .Text }
+    ]
+    var row = NewRow()
+    row.Set("id", Value { Kind = .Text Text = "entry-42" })
+    expect(match ReadCompositeKey(columns, &row) {
+        Ok(key): false
+        Err(error): match error { MissingColumn(name): name == "tenant" _: false }
+    })
+    row.Set("tenant", Value { Kind = .Null })
+    expect(match ReadCompositeKey(columns, &row) {
+        Ok(key): false
+        Err(error): match error { NullColumn(name): name == "tenant" _: false }
+    })
+    row.Set("tenant", Value { Kind = .Integer Integer = 7 })
+    const loaded = ReadCompositeKey(columns, &row) else failure { panic("cannot read complete key") }
+    var key = loaded
+    const encoded = CompileFilter(.PostgreSQL, key.Filter())
+    expect(encoded.Text == "(\"tenant\" = $1 AND \"id\" = $2)")
+    const SqlFragment { Text Parameters } = encoded
+    var values = Parameters
+    expect(match values.PopFront() { Some(value): value.Integer == 7 None: false })
+    expect(match values.PopFront() { Some(value): value.Text == "entry-42" None: false })
+    expect(values.IsEmpty())
+    var second = key.Filter()
+    expect(second.Matches(&row))
+    row.Set("tenant", Value { Kind = .Integer Integer = 8 })
+    expect(!second.Matches(&row))
+}
