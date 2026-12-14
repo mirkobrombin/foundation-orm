@@ -91,6 +91,7 @@ struct sqlFilterCompiler {
             Member(membership): self.membership($membership)
             Columns(comparison): columnPredicate(self.dialect, comparison)
             Subquery(query): self.subquery($query)
+            Json(predicate): self.jsonPredicate($predicate)
             Expression(comparison): {
                 const ExpressionComparison { Expression Operator Value } = comparison
                 const left = self.expression($Expression)

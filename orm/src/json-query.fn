@@ -1,0 +1,87 @@
+package orm
+
+import std.text
+
+struct JsonComparison {
+    Field ColumnRef
+    Path String
+    Operator Comparison
+    Value Value
+}
+
+fn CompareJson(
+    $field ColumnRef, $path String, operator Comparison, $value Value
+) own Filter {
+    own Filter {
+        Node = .Json(JsonComparison { Field = field Path = path Operator = operator Value = value })
+    }
+}
+
+fn JsonEq<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
+    const Field { Column } = field
+    CompareJson(ColumnRef { Column = Column }, $path, .Equal, $value)
+}
+
+fn JsonNeq<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
+    const Field { Column } = field
+    CompareJson(ColumnRef { Column = Column }, $path, .NotEqual, $value)
+}
+
+fn JsonGt<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
+    const Field { Column } = field
+    CompareJson(ColumnRef { Column = Column }, $path, .Greater, $value)
+}
+
+fn JsonLt<T, V>($field Field<T, V>, $path String, $value Value) own Filter {
+    const Field { Column } = field
+    CompareJson(ColumnRef { Column = Column }, $path, .Less, $value)
+}
+
+methods sqlFilterCompiler {
+    fn jsonPredicate(&self, $predicate JsonComparison) String {
+        const JsonComparison { Field Path Operator Value } = predicate
+        const sql = jsonExtract(self.dialect, Field, Path)
+        self.valuePredicate($sql, Operator, $Value)
+    }
+}
+
+fn jsonExtract(dialect SqlDialect, field ColumnRef, path String) String {
+    const column = columnSql(dialect, field)
+    match dialect {
+        PostgreSQL: "(" + column + "::jsonb #>> '{" + jsonPath(path, ",") + "}')"
+        SQLite: "json_extract(" + column + ", '$." + jsonPath(path, ".") + "')"
+        MySQL: "JSON_UNQUOTE(JSON_EXTRACT(" + column + ", '$." + jsonPath(path, ".") + "'))"
+        SQLServer: "JSON_VALUE(" + column + ", '$." + jsonPath(path, ".") + "')"
+    }
+}
+
+fn jsonPath(path String, separator String) String {
+    var output = text.NewBuilder()
+    var index u64 = 0
+    var started = false
+    var separate = false
+    while index < text.ByteLen(path) {
+        const byte = text.ByteAt(path, index) else failure { return "" }
+        if byte == 46 {
+            separate = started
+        }
+        if isPathIdentifier(byte) {
+            if separate {
+                const written = output.Write(separator) else failure { return "" }
+                discard written
+                separate = false
+            }
+            const written = output.WriteCodePoint(byte) else failure { return "" }
+            discard written
+            started = true
+        }
+        index += 1
+    }
+    const result = output.Finish() else failure { return "" }
+    result
+}
+
+fn isPathIdentifier(byte u64) bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+        (byte >= 48 && byte <= 57) || byte == 95
+}

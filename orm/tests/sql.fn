@@ -35,3 +35,19 @@ test "SQL empty membership keeps the Go null semantics" {
     expect(add.Text == "\"id\" = NULL" && add.Parameters.IsEmpty())
     expect(drop.Text == "\"id\" IS NOT NULL" && drop.Parameters.IsEmpty())
 }
+
+test "JSON paths are sanitized, dialect-specific and values remain bound" {
+    const textValue = Value { Kind = .Text Text = "O'Brien" }
+    var filter = CompareJson(ColumnRef { Table = "users" Column = "profile" },
+        "contact..ci'ty", .Equal, $textValue)
+    const pg = CompileFilter(.PostgreSQL, filter.Copy())
+    const sqlite = CompileFilter(.SQLite, filter.Copy())
+    const mysql = CompileFilter(.MySQL, filter.Copy())
+    const server = CompileFilter(.SQLServer, $filter)
+    expect(pg.Text == "(\"users\".\"profile\"::jsonb #>> '{contact,city}') = $1")
+    expect(sqlite.Text == "json_extract(\"users\".\"profile\", '$.contact.city') = ?")
+    expect(mysql.Text == "JSON_UNQUOTE(JSON_EXTRACT(`users`.`profile`, '$.contact.city')) = ?")
+    expect(server.Text == "JSON_VALUE([users].[profile], '$.contact.city') = @p1")
+    expect(pg.Parameters.Len() == 1 && sqlite.Parameters.Len() == 1 &&
+        mysql.Parameters.Len() == 1 && server.Parameters.Len() == 1)
+}

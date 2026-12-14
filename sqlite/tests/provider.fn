@@ -123,3 +123,18 @@ test "SQLite executes compiled projections and CASE ordering against real rows" 
     var firstRow = leading
     expect(match firstRow.Get("label") { Some(value): value.Text == "guest" None: false })
 }
+
+test "SQLite extracts a JSON path and executes the typed comparison" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE users (id INTEGER PRIMARY KEY, profile TEXT)") else failure {
+        panic("cannot create users")
+    }
+    var row = orm.NewRow()
+    row.Set("profile", orm.Value { Kind = .Text Text = "{\"address\":{\"city\":\"Rome\"}}" })
+    provider.Insert("users", key(1), $row) else failure { panic("cannot insert a JSON profile") }
+    var filter = orm.JsonEq(orm.Field<Person, String> { Column = "profile" },
+        "address.city", orm.Value { Kind = .Text Text = "Rome" })
+    const found = provider.Execute("users", &filter, orm.Page {}) else failure { panic("JSON query failed") }
+    expect(found.Len() == 1)
+}

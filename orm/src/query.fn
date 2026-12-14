@@ -368,6 +368,7 @@ enum FilterNode {
     Columns(ColumnComparison)
     Aggregate(AggregateComparison)
     Expression(ExpressionComparison)
+    Json(JsonComparison)
     Subquery(SubqueryPredicate)
     Pair(FilterPair)
 }
@@ -386,6 +387,10 @@ struct Filter {
             }
             Subquery(query): {
                 self.Node = .Subquery($query)
+                false
+            }
+            Json(predicate): {
+                self.Node = .Json($predicate)
                 false
             }
             Expression(comparison): {
@@ -473,6 +478,14 @@ methods Filter {
                 self.Node = .Subquery($node)
                 copy
             }
+            Json(predicate): {
+                const copy = CompareJson(
+                    copyColumn(predicate.Field), text.Copy(predicate.Path),
+                    predicate.Operator, predicate.Value.Copy()
+                )
+                self.Node = .Json($predicate)
+                copy
+            }
             Expression(comparison): {
                 const ExpressionComparison { Expression Operator Value } = comparison
                 const expressionCopy { original copy } = copyExpression($Expression)
@@ -553,6 +566,10 @@ methods Filter {
             Columns(comparison): {
                 self.Node = .Columns($comparison)
                 false
+            }
+            Json(predicate): {
+                self.Node = .Json($predicate)
+                includeExpressions
             }
             Expression(comparison): {
                 self.Node = .Expression($comparison)
