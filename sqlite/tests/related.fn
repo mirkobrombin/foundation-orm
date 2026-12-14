@@ -1,0 +1,63 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite reads direct and join-table relations with the target filter" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, group_id INTEGER, active INTEGER)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 7, 1), (2, 7, 0), (3, 8, 1)") else failure {
+        panic("cannot seed items")
+    }
+    provider.Schema("CREATE TABLE links (group_id INTEGER, item_id INTEGER)") else failure {
+        panic("cannot create links")
+    }
+    provider.Schema("INSERT INTO links VALUES (7, 2), (7, 3), (7, 3), (8, 1)") else failure {
+        panic("cannot seed links")
+    }
+    var owner = orm.NewRow()
+    owner.Set("id", orm.Value { Kind = .Integer Integer = 7 })
+    const direct = orm.Relation {
+        Member = "items" Kind = .OneToMany TargetTable = "items" LocalKey = "id" ForeignKey = "group_id"
+        JoinTable = "" JoinLocalKey = "" JoinForeignKey = "" OnDelete = .Default
+    }
+    const members = orm.ReadRelated<mappedItem>(&provider, itemMapper {}, &owner, direct, activeItems()) else failure {
+        panic("cannot read direct relation")
+    }
+    var selected = members
+    expect(match selected.PopFront() { Some(item): item.Id == 1 None: false })
+    expect(selected.IsEmpty())
+
+    const linked = orm.Relation {
+        Member = "links" Kind = .ManyToMany TargetTable = "items" LocalKey = "id" ForeignKey = "id"
+        JoinTable = "links" JoinLocalKey = "group_id" JoinForeignKey = "item_id" OnDelete = .Default
+    }
+    const result = orm.ReadRelated<mappedItem>(&provider, itemMapper {}, &owner, linked, activeItems()) else failure {
+        panic("cannot read many-to-many relation")
+    }
+    var related = result
+    expect(match related.PopFront() { Some(item): item.Id == 3 None: false })
+    expect(related.IsEmpty())
+
+    owner.Set("id", orm.Value { Kind = .Null })
+    const empty = orm.ReadRelated<mappedItem>(&provider, itemMapper {}, &owner, linked, orm.All()) else failure {
+        panic("cannot read empty relation")
+    }
+    expect(empty.IsEmpty())
+    var missing = orm.NewRow()
+    expect(match orm.ReadRelated<mappedItem>(&provider, itemMapper {}, &missing, linked, orm.All()) {
+        Ok(items): false
+        Err(error): match error {
+            Mapping(failure): match failure { MissingColumn(name): name == "id" _: false }
+            _: false
+        }
+    })
+}
+
+fn activeItems() own orm.Filter {
+    orm.Where(orm.Condition {
+        Column = "active" Operator = .Equal Value = orm.Value { Kind = .Integer Integer = 1 }
+    })
+}

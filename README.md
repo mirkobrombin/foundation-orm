@@ -30,6 +30,8 @@ with the loaded integer version. A stale write returns `ConcurrencyConflict`.
 Use `QueryEntities` for typed filtered reads. `SelectEntities` decodes
 structured queries with a mapper for the selected columns. On SQLite,
 `Stream` reads rows incrementally through an owned cursor.
+`ReadRelated` reads the rows linked to one model and applies the supplied
+filter to the related models.
 
 For an embedded value stored across columns, declare its prefixed leaves with
 `EmbeddedColumn` and compose its mapper with `WriteEmbedded` and `ReadEmbedded`.

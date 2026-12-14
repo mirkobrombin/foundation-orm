@@ -1,0 +1,42 @@
+package orm
+
+import std.collections
+import std.text
+
+// Reads models related to one row, with the supplied filter applied to the target.
+fn ReadRelated<T>(
+    &provider SelectReader, mapper Mapper<T>, &owner Row, relation Relation, $filter own Filter
+) Result<own collections.List<T>, ReadError> {
+    const local = match owner.Get(relation.LocalKey) {
+        Some(value): value
+        None: { return .Err(.Mapping(.MissingColumn(text.Copy(relation.LocalKey)))) }
+    }
+    match local.Kind {
+        Null: { return .Ok(collections.NewList<T>()) }
+        _: {}
+    }
+    var query = SelectFrom(text.Copy(relation.TargetTable))
+    query.Where(And(relationPredicate(relation, $local), $filter))
+    match relation.Kind {
+        OneToOne: { query.Page = Page { Limit = 1 } }
+        BelongsTo: { query.Page = Page { Limit = 1 } }
+        _: {}
+    }
+    SelectEntities<T>(&provider, mapper, $query)
+}
+
+fn relationPredicate(relation Relation, $value Value) own Filter {
+    match relation.Kind {
+        ManyToMany: InSub(
+            ColumnRef { Column = text.Copy(relation.ForeignKey) },
+            Subquery {
+            Table = text.Copy(relation.JoinTable)
+            Projection = ColumnRef { Column = text.Copy(relation.JoinForeignKey) }
+            Where = Where(Condition {
+                Column = text.Copy(relation.JoinLocalKey) Operator = .Equal Value = value
+            })
+        }
+        )
+        _: Where(Condition { Column = text.Copy(relation.ForeignKey) Operator = .Equal Value = value })
+    }
+}
