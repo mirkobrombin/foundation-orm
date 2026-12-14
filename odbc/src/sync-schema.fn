@@ -1,0 +1,74 @@
+package orm.odbc
+
+import orm
+import std.collections
+import std.text
+
+methods Provider {
+    fn ReadSyncSchema(&self) Result<own collections.List<orm.ScaffoldTable>, orm.StoreError> {
+        const sql = syncSchemaSQL(self.dialect) else failure { return .Err(failure) }
+        const result = self.read(orm.SqlFragment { Text = sql Parameters = collections.NewList<orm.Value>() }) else failure {
+            return .Err(failure)
+        }
+        var pending = result
+        var tables = collections.NewList<orm.ScaffoldTable>()
+        var current = ""
+        var columns = collections.NewList<orm.ScaffoldColumn>()
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(row): {
+                    var fields = row
+                    const table = syncSchemaText(&fields, "table_name")
+                    if table != current {
+                        if current != "" {
+                            const finished = replace columns with collections.NewList<orm.ScaffoldColumn>()
+                            tables.PushFront(orm.ScaffoldTable { Name = text.Copy(current) Columns = finished })
+                        }
+                        current = table
+                    }
+                    const default Option<String> = match fields.Get("column_default") {
+                        Some(value): match value.Kind { Text: .Some(text.Copy(value.Text)) _: .None }
+                        None: .None
+                    }
+                    const position = match fields.Get("key_position") {
+                        Some(value): value.Integer
+                        None: 0
+                    }
+                    columns.PushFront(orm.ScaffoldColumn {
+                        Name = syncSchemaText(&fields, "column_name") SqlType = syncSchemaText(&fields, "sql_type")
+                        Nullable = syncSchemaText(&fields, "nullable") == "YES"
+                        PrimaryKeyPosition = position Default = default
+                    })
+                }
+                None: {}
+            }
+        }
+        if current != "" { tables.PushFront(orm.ScaffoldTable { Name = current Columns = columns }) }
+        .Ok($tables)
+    }
+}
+
+fn syncSchemaSQL(dialect orm.SqlDialect) Result<String, orm.StoreError> {
+    const schema = match dialect {
+        MySQL: "DATABASE()"
+        SQLServer: "SCHEMA_NAME()"
+        _: { return .Err(.UnsupportedQuery) }
+    }
+    .Ok("SELECT c.table_name AS table_name, c.column_name AS column_name, UPPER(c.data_type) AS sql_type, " +
+        "c.is_nullable AS nullable, c.column_default AS column_default, COALESCE(pk.ordinal_position, 0) AS key_position " +
+        "FROM information_schema.tables AS t JOIN information_schema.columns AS c " +
+        "ON c.table_catalog = t.table_catalog AND c.table_schema = t.table_schema AND c.table_name = t.table_name " +
+        "LEFT JOIN (SELECT k.table_catalog, k.table_schema, k.table_name, k.column_name, k.ordinal_position " +
+        "FROM information_schema.table_constraints AS p JOIN information_schema.key_column_usage AS k " +
+        "ON k.constraint_catalog = p.constraint_catalog AND k.constraint_schema = p.constraint_schema " +
+        "AND k.constraint_name = p.constraint_name AND k.table_name = p.table_name AND k.table_schema = p.table_schema " +
+        "WHERE p.constraint_type = 'PRIMARY KEY') AS pk " +
+        "ON pk.table_catalog = c.table_catalog AND pk.table_schema = c.table_schema " +
+        "AND pk.table_name = c.table_name AND pk.column_name = c.column_name " +
+        "WHERE t.table_type = 'BASE TABLE' AND t.table_schema = " + schema +
+        " ORDER BY c.table_name DESC, c.ordinal_position DESC")
+}
+
+fn syncSchemaText(&row orm.Row, column String) String {
+    match row.Get(column) { Some(value): text.Copy(value.Text) None: "" }
+}

@@ -1,0 +1,46 @@
+package orm.odbc
+
+import orm
+import std.env
+import std.text
+
+test "MySQL sync metadata reports the complete ordered key in the active database" {
+    const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
+    var provider = opened
+    provider.Schema("CREATE TABLE sync_catalog (id BIGINT, tenant BIGINT, label VARCHAR(100) DEFAULT 'new', " +
+        "PRIMARY KEY (tenant,id))") else { panic("cannot create sync catalog fixture") }
+    const observed = provider.ReadSyncSchema() else { panic("cannot read MySQL sync metadata") }
+    var tables = observed
+    var found = false
+    while !tables.IsEmpty() {
+        match tables.PopFront() {
+            Some(table): {
+                const orm.ScaffoldTable { Name Columns } = table
+                if Name != "sync_catalog" continue
+                found = true
+                var columns = Columns
+                expect(match columns.PopFront() { Some(column): column.Name == "id" && column.PrimaryKeyPosition == 2 None: false })
+                expect(match columns.PopFront() {
+                    Some(column): column.Name == "tenant" && column.PrimaryKeyPosition == 1
+                    None: false
+                })
+                expect(match columns.PopFront() {
+                    Some(column): {
+                        const orm.ScaffoldColumn { Name SqlType Nullable PrimaryKeyPosition Default } = column
+                        Name == "label" && SqlType == "VARCHAR" && Nullable && PrimaryKeyPosition == 0 &&
+                            match Default { Some(value): text.Contains(value, "new") None: false }
+                    }
+                    None: false
+                })
+            }
+            None: {}
+        }
+    }
+    expect(found)
+    provider.Schema("DROP TABLE sync_catalog") else { panic("cannot remove sync catalog fixture") }
+}
