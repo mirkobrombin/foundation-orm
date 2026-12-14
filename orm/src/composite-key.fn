@@ -13,6 +13,11 @@ enum KeyError {
 struct CompositeKey {
     parts Row
 
+    // Returns a row containing only the primary-key columns and values.
+    fn Values(&self) Row {
+        self.parts.Copy()
+    }
+
     // Matches every component of the key.
     fn Filter(&self) own Filter {
         var parts = inSqlOrder(TakeCells(self.parts.Copy()))

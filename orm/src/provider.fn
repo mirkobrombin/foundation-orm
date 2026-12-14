@@ -16,6 +16,8 @@ enum StoreError {
     ConcurrencyConflict
     InvalidVersion
     VersionedWritesUnsupported
+    CompositeKeysUnsupported
+    KeyChanged
 }
 
 contract Provider {
@@ -56,6 +58,23 @@ contract Provider {
         discard column
         discard expected
         .Err(.VersionedWritesUnsupported)
+    }
+
+    // Reads a single row matching the complete composite key.
+    fn FindComposite(&self, table String, &key CompositeKey) Result<Option<Row>, StoreError> {
+        discard table
+        discard key
+        .Err(.CompositeKeysUnsupported)
+    }
+
+    // Writes a composite-key row and returns a new version after a guarded update.
+    fn WriteComposite(
+        &self, table String, &key CompositeKey, $write CompositeWrite
+    ) Result<Option<i64>, StoreError> {
+        discard table
+        discard key
+        discard write
+        .Err(.CompositeKeysUnsupported)
     }
 
     fn Begin(&self) Result<void, StoreError>

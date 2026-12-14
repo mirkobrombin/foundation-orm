@@ -1,0 +1,85 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+test "SQLite tracks both components of a composite key through guarded saves" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    const columns = [
+        orm.ColumnDef { Name = "tenant" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "title" Type = .Text },
+        orm.ColumnDef { Name = "version" Type = .Integer }
+    ]
+    const empty [0]orm.ColumnDef = []
+    var migration = collections.NewList<orm.TableMigration>()
+    migration.PushFront(orm.PlanTable("pages", empty, columns))
+    const applied = orm.ApplyMigration(&provider, "001_pages", $migration) else failure {
+        panic("cannot create composite table")
+    }
+    expect(applied)
+
+    var rows = [
+        orm.AddComposite(pageKey(columns, 1), pageData("first")),
+        orm.AddComposite(pageKey(columns, 2), pageData("second"))
+    ]
+    orm.Save(&provider, "pages", columns, &rows) else failure { panic("cannot insert both pages") }
+
+    const current = loadComposite(&provider, columns, 1)
+    const stale = loadComposite(&provider, columns, 1)
+    var first = [orm.Track("pages", columns, $current)]
+    first[0].Entry.Entity.Set("title", orm.Value { Kind = .Text Text = "changed" })
+    orm.SaveAll(&provider, &first) else failure { panic("cannot update first page") }
+    expect(versionToken(&first[0].Entry) == 2)
+
+    var second = loadComposite(&provider, columns, 2)
+    expect(versionToken(&second) == 1)
+    expect(match second.Entity.Get("title") { Some(value): value.Text == "second" None: false })
+    var old = [$stale]
+    old[0].Remove()
+    expect(match orm.Save(&provider, "pages", columns, &old) {
+        Ok: false
+        Err(error): match error { ConcurrencyConflict: true _: false }
+    })
+
+    first[0].Entry.Entity.Set("tenant", orm.Value { Kind = .Integer Integer = 2 })
+    expect(match orm.SaveAll(&provider, &first) {
+        Ok: false
+        Err(error): match error { KeyChanged: true _: false }
+    })
+    first[0].Entry.Remove()
+    orm.SaveAll(&provider, &first) else failure { panic("cannot delete first page") }
+    expect(match orm.FindCompositeEntry(&provider, "pages", pageKey(columns, 1)) {
+        Ok(result): match result { None: true Some(entry): false }
+        Err(error): false
+    })
+    expect(match orm.FindCompositeEntry(&provider, "pages", pageKey(columns, 2)) {
+        Ok(result): match result { None: false Some(entry): true }
+        Err(error): false
+    })
+}
+
+fn pageKey(columns [orm.ColumnDef], tenant i64) orm.CompositeKey {
+    var keys = orm.NewRow()
+    keys.Set("tenant", orm.Value { Kind = .Integer Integer = tenant })
+    keys.Set("id", orm.Value { Kind = .Integer Integer = 42 })
+    const key = orm.ReadCompositeKey(columns, &keys) else failure { panic("cannot build page key") }
+    key
+}
+
+fn pageData($title String) orm.Row {
+    var row = orm.NewRow()
+    row.Set("title", orm.Value { Kind = .Text Text = title })
+    row.Set("version", orm.Value { Kind = .Integer Integer = 1 })
+    row
+}
+
+fn loadComposite(&provider Provider, columns [orm.ColumnDef], tenant i64) orm.Entry {
+    const loaded = orm.FindCompositeEntry(&provider, "pages", pageKey(columns, tenant)) else failure {
+        panic("cannot find page")
+    }
+    var entry = match loaded { Some(found): found None: { panic("page is missing") } }
+    entry.GuardVersion("version")
+    entry
+}

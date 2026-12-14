@@ -26,6 +26,8 @@ models in one transaction. A save skips unchanged entries, writes only changed
 columns and accepts snapshots and generated keys after commit.
 On SQLite, call `entry.GuardVersion("version")` to protect updates and deletes
 with the loaded integer version. A stale write returns `ConcurrencyConflict`.
+For a composite primary key, use `ReadCompositeKey` with the declared columns,
+then `AddComposite` or `FindCompositeEntry` before saving.
 
 Use `QueryEntities` for typed filtered reads. `SelectEntities` decodes
 structured queries with a mapper for the selected columns. On SQLite,

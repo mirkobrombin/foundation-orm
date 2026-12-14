@@ -23,6 +23,7 @@ struct Entry {
     state EntityState
     generatedColumn String = ""
     versionColumn String = ""
+    composite Option<CompositeKey> = .None
 
     // Compares future updates and deletes with the loaded integer version.
     fn GuardVersion(&self, $column String) void {
@@ -56,6 +57,16 @@ struct Entry {
     }
 
     fn writePrepared(&self, &provider Provider, table String, $patch Row) Result<writeEffect, StoreError> {
+        const key = replace self.composite with .None
+        match key {
+            Some(found): {
+                var composite = found
+                const result = self.writeComposite(&provider, table, &composite, $patch)
+                self.composite = .Some($composite)
+                return result
+            }
+            None: {}
+        }
         match self.state {
             Added: {
                 if self.generatedColumn != "" {

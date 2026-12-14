@@ -1,0 +1,89 @@
+package orm
+
+import std.text
+
+struct RowVersion {
+    Column String
+    Expected i64
+}
+
+struct CompositeUpdate {
+    Changes Row
+    Guard Option<RowVersion>
+}
+
+// Describes a change to an entity with a complete composite key.
+enum CompositeWrite {
+    Insert(Row)
+    Update(CompositeUpdate)
+    Delete(Option<RowVersion>)
+}
+
+// Starts tracking an existing row under a composite key.
+fn AttachComposite($key CompositeKey, $entity Row) Entry {
+    var composite = key
+    var row = entity
+    row.Apply(composite.Values())
+    var entry = Attach(Value { Kind = .Null }, $row)
+    entry.composite = .Some($composite)
+    entry
+}
+
+// Tracks a new row under a client-assigned composite key.
+fn AddComposite($key CompositeKey, $entity Row) Entry {
+    var composite = key
+    var row = entity
+    row.Apply(composite.Values())
+    var entry = Add(Value { Kind = .Null }, $row)
+    entry.composite = .Some($composite)
+    entry
+}
+
+// Loads and tracks a row by all components of its primary key.
+fn FindCompositeEntry(
+    &provider Provider, table String, $key CompositeKey
+) Result<Option<Entry>, StoreError> {
+    var composite = key
+    const row = provider.FindComposite(table, &composite) else failure { return .Err(failure) }
+    match row {
+        Some(found): .Ok(.Some(AttachComposite($composite, $found)))
+        None: .Ok(.None)
+    }
+}
+
+methods Entry {
+    fn writeComposite(
+        &self, &provider Provider, table String, &key CompositeKey, $patch Row
+    ) Result<writeEffect, StoreError> {
+        const mutation = match self.state {
+            Added: {
+                var filter = key.Filter()
+                if !filter.Matches(&self.Entity) return .Err(.KeyChanged)
+                CompositeWrite.Insert(self.Entity.Copy())
+            }
+            Unchanged: {
+                if patch.IsEmpty() return .Ok(.NoEffect)
+                var filter = key.Filter()
+                if !filter.Matches(&self.Entity) return .Err(.KeyChanged)
+                const version = self.compositeVersion() else failure { return .Err(failure) }
+                CompositeWrite.Update(CompositeUpdate { Changes = patch Guard = version })
+            }
+            Deleted: {
+                const version = self.compositeVersion() else failure { return .Err(failure) }
+                CompositeWrite.Delete($version)
+            }
+            Detached: { return .Ok(.NoEffect) }
+        }
+        const effect = provider.WriteComposite(table, &key, $mutation) else failure { return .Err(failure) }
+        match effect {
+            Some(token): .Ok(.Version(token))
+            None: .Ok(.NoEffect)
+        }
+    }
+
+    fn compositeVersion(&self) Result<Option<RowVersion>, StoreError> {
+        if self.versionColumn == "" return .Ok(.None)
+        const expected = self.loadedVersion() else failure { return .Err(failure) }
+        .Ok(.Some(RowVersion { Column = text.Copy(self.versionColumn) Expected = expected }))
+    }
+}
