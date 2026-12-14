@@ -74,3 +74,17 @@ test "memdoc ordered query applies offset and limit to matching rows" {
     expect(match store.Execute("users", &present, Page {}) { Ok(found): found.Len() == 20 Err(error): false })
     expect(match store.Execute("users", &absent, Page {}) { Ok(found): found.Len() == 0 Err(error): false })
 }
+
+test "memory rejects a nested subquery rather than dropping its predicate" {
+    var store = NewMemory()
+    var filter = And(All(), Exists(Subquery {
+        Table = "orders"
+        Projection = ColumnRef { Column = "id" }
+        Where = All()
+    }))
+    expect(match store.Execute("users", &filter, Page {}) {
+        Ok(rows): false
+        Err(error): match error { UnsupportedQuery: true _: false }
+    })
+    expect(filter.HasSubquery())
+}

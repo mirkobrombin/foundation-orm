@@ -299,12 +299,60 @@ fn CompareAggregate(
     }
 }
 
+enum SubqueryKind {
+    In
+    NotIn
+    Exists
+    NotExists
+}
+
+struct Subquery {
+    Table String
+    Projection ColumnRef
+    Where own Filter
+
+    fn Copy(&self) Subquery {
+        Subquery {
+            Table = text.Copy(self.Table)
+            Projection = copyColumn(self.Projection)
+            Where = self.Where.Copy()
+        }
+    }
+}
+
+struct SubqueryPredicate {
+    Kind SubqueryKind
+    Field ColumnRef
+    Inner Subquery
+}
+
+fn InSub($field ColumnRef, $query Subquery) own Filter {
+    own Filter { Node = .Subquery(SubqueryPredicate { Kind = .In Field = field Inner = query }) }
+}
+
+fn NotInSub($field ColumnRef, $query Subquery) own Filter {
+    own Filter { Node = .Subquery(SubqueryPredicate { Kind = .NotIn Field = field Inner = query }) }
+}
+
+fn Exists($query Subquery) own Filter {
+    own Filter { Node = .Subquery(SubqueryPredicate {
+            Kind = .Exists Field = ColumnRef { Column = "" } Inner = query
+        }) }
+}
+
+fn NotExists($query Subquery) own Filter {
+    own Filter { Node = .Subquery(SubqueryPredicate {
+            Kind = .NotExists Field = ColumnRef { Column = "" } Inner = query
+        }) }
+}
+
 enum FilterNode {
     All
     Predicate(Condition)
     Member(Membership)
     Columns(ColumnComparison)
     Aggregate(AggregateComparison)
+    Subquery(SubqueryPredicate)
     Pair(FilterPair)
 }
 
@@ -319,6 +367,10 @@ struct Filter {
                 const found = condition.matches(&row)
                 self.Node = .Predicate($condition)
                 found
+            }
+            Subquery(query): {
+                self.Node = .Subquery($query)
+                false
             }
             Aggregate(expression): {
                 self.Node = .Aggregate($expression)
@@ -390,6 +442,17 @@ methods Filter {
                 self.Node = .Columns($comparison)
                 copy
             }
+            Subquery(query): {
+                var node = query
+                const kind = node.Kind
+                const field = copyColumn(node.Field)
+                const inner = node.Inner.Copy()
+                const copy = own Filter { Node = .Subquery(SubqueryPredicate {
+                        Kind = kind Field = field Inner = inner
+                    }) }
+                self.Node = .Subquery($node)
+                copy
+            }
             Aggregate(expression): {
                 const copy = CompareAggregate(
                     expression.Function, copyColumn(expression.Field),
@@ -435,4 +498,39 @@ fn copyValues(&source collections.List<Value>) own collections.List<Value> {
         }
     }
     copy
+}
+
+methods Filter {
+    fn HasSubquery(&self) bool {
+        const node = replace self.Node with .All
+        match node {
+            All: false
+            Predicate(condition): {
+                self.Node = .Predicate($condition)
+                false
+            }
+            Member(membership): {
+                self.Node = .Member($membership)
+                false
+            }
+            Columns(comparison): {
+                self.Node = .Columns($comparison)
+                false
+            }
+            Aggregate(expression): {
+                self.Node = .Aggregate($expression)
+                false
+            }
+            Subquery(query): {
+                self.Node = .Subquery($query)
+                true
+            }
+            Pair(pair): {
+                var operands = pair
+                const found = operands.Left.HasSubquery() || operands.Right.HasSubquery()
+                self.Node = .Pair($operands)
+                found
+            }
+        }
+    }
 }

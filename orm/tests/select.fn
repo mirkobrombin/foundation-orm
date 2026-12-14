@@ -44,3 +44,41 @@ test "SQL Server uses TOP and OFFSET FETCH for their respective query plans" {
     const last = CompileSelect(.SQLServer, $page)
     expect(last.Text == "SELECT * FROM [users] ORDER BY [id] ASC OFFSET 3 ROWS FETCH NEXT 2 ROWS ONLY")
 }
+
+test "set operands keep a shared bind sequence and only the outer query tail" {
+    var head = SelectFrom("users")
+    head.Select(Selection { Field = ColumnRef { Column = "id" } })
+    head.Where(Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 18))))
+    var other = SelectFrom("staff")
+    other.Select(Selection { Field = ColumnRef { Column = "id" } })
+    other.Where(Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 21))))
+    other.Page = Page { Limit = 99 }
+    head.SetOperation(.UnionAll, $other)
+    head.Page = Page { Limit = 5 }
+    const result = CompileSelect(.PostgreSQL, $head)
+    expect(result.Text == "SELECT \"id\" FROM \"users\" WHERE \"age\" > $1" +
+        " UNION ALL SELECT \"id\" FROM \"staff\" WHERE \"age\" > $2 LIMIT 5")
+    expect(result.Parameters.Len() == 2)
+}
+
+test "correlated EXISTS keeps parameters ordered across the containing WHERE" {
+    const orders = Subquery {
+        Table = "orders"
+        Projection = ColumnRef { Column = "user_id" }
+        Where = And(
+            CompareColumns(
+                ColumnRef { Table = "orders" Column = "user_id" },
+                .Equal, ColumnRef { Table = "users" Column = "id" }
+            ),
+            Where(IntegerCondition(Gt(Field<User, i64> { Column = "total" }, 100)))
+        )
+    }
+    const predicate = And(
+        Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 20))),
+        Exists($orders)
+    )
+    const result = CompileFilter(.PostgreSQL, $predicate)
+    expect(result.Text == "(\"age\" > $1 AND EXISTS (SELECT 1 FROM \"orders\" WHERE " +
+        "(\"orders\".\"user_id\" = \"users\".\"id\" AND \"total\" > $2)))")
+    expect(result.Parameters.Len() == 2)
+}

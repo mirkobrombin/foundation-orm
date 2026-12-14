@@ -1,5 +1,5 @@
 format foundation.lock/v1
 root ormdemo 0.1.0
 target linux
-package orm 0.1.0 sha256:8a7369f0b3d420fa404dc435e300ed813fcf2342f9b30d9ce4bef18a56dfca4c path ../orm
+package orm 0.1.0 sha256:6cb6b1b4a0df513835da0b54870f7778e5e8df428f96cb6f07ff2367e7a98f3f path ../orm
 edge ormdemo orm

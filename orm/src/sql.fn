@@ -90,6 +90,7 @@ struct sqlFilterCompiler {
             Predicate(condition): self.predicate(condition)
             Member(membership): self.membership($membership)
             Columns(comparison): columnPredicate(self.dialect, comparison)
+            Subquery(query): self.subquery($query)
             Aggregate(expression): {
                 const compiled = aggregateSql(self.dialect, expression.Function, expression.Field)
                 self.valuePredicate($compiled, expression.Operator, expression.Value.Copy())
@@ -102,6 +103,25 @@ struct sqlFilterCompiler {
                 "(" + left + separator + right + ")"
             }
         }
+    }
+
+    fn subquery(&self, $predicate SubqueryPredicate) String {
+        const SubqueryPredicate { Kind Field Inner } = predicate
+        const Subquery { Table Projection Where } = Inner
+        const prefix = match Kind {
+            In: columnSql(self.dialect, Field) + " IN ("
+            NotIn: columnSql(self.dialect, Field) + " NOT IN ("
+            Exists: "EXISTS ("
+            NotExists: "NOT EXISTS ("
+        }
+        const projection = match Kind {
+            Exists: "1"
+            NotExists: "1"
+            _: if Projection.Column == "" { "1" } else { columnSql(self.dialect, Projection) }
+        }
+        const table = SqlIdentifier(self.dialect, Table)
+        const filter = self.compile($Where)
+        prefix + "SELECT " + projection + " FROM " + table + " WHERE " + filter + ")"
     }
 
     fn predicate(&self, condition Condition) String {
