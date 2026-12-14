@@ -61,6 +61,32 @@ test "set operands keep a shared bind sequence and only the outer query tail" {
     expect(result.Parameters.Len() == 2)
 }
 
+test "checked set queries reject DISTINCT and mixed operator precedence" {
+    var distinct = SelectFrom("first")
+    distinct.Distinct = true
+    distinct.SetOperation(.UnionAll, SelectFrom("second"))
+    expect(match CompileSelectChecked(.SQLite, $distinct) {
+        Ok(sql): false
+        Err(error): match error { DistinctSetOperation: true _: false }
+    })
+
+    var mixed = SelectFrom("first")
+    mixed.SetOperation(.Intersect, SelectFrom("second"))
+    mixed.SetOperation(.Except, SelectFrom("third"))
+    expect(match CompileSelectChecked(.PostgreSQL, $mixed) {
+        Ok(sql): false
+        Err(error): match error { MixedSetOperations: true _: false }
+    })
+
+    var repeated = SelectFrom("first")
+    repeated.SetOperation(.Intersect, SelectFrom("second"))
+    repeated.SetOperation(.Intersect, SelectFrom("third"))
+    expect(match CompileSelectChecked(.SQLServer, $repeated) {
+        Ok(sql): sql.Text == "SELECT * FROM [first] INTERSECT SELECT * FROM [second] INTERSECT SELECT * FROM [third]"
+        Err(error): false
+    })
+}
+
 test "correlated EXISTS keeps parameters ordered across the containing WHERE" {
     const orders = Subquery {
         Table = "orders"
@@ -138,6 +164,6 @@ test "pgvector binds the probe after filters and rejects other dialects" {
     sqlite.OrderByDistance(Distance(VectorField<User> { Column = "embedding" }, .L2, coordinates), false)
     expect(match CompileSelectChecked(.SQLite, $sqlite) {
         Ok(sql): false
-        Err(error): match error { VectorUnsupported: true }
+        Err(error): match error { VectorUnsupported: true _: false }
     })
 }

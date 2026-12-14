@@ -118,13 +118,18 @@ fn CompileSelect(dialect SqlDialect, $query SelectQuery) SqlFragment {
 
 enum QueryError {
     VectorUnsupported
+    DistinctSetOperation
+    MixedSetOperations
 }
 
 fn CompileSelectChecked(dialect SqlDialect, $query SelectQuery) Result<SqlFragment, QueryError> {
     var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
     const sql = compiler.writeSelect($query, true)
     if compiler.unsupportedVector return .Err(.VectorUnsupported)
-    .Ok(compiler.finish($sql))
+    match compiler.shapeError {
+        Some(error): .Err(error)
+        None: .Ok(compiler.finish($sql))
+    }
 }
 
 methods sqlFilterCompiler {
@@ -142,7 +147,11 @@ methods sqlFilterCompiler {
         const head = prefix + projection + " FROM " + source + joined + filtered + grouped + filteredGroup
         if !outer return head
 
+        const hasSets = !sets.IsEmpty()
         const compound = self.writeSets(inSqlOrder($sets))
+        if Distinct && hasSets {
+            self.shapeError = .Some(.DistinctSetOperation)
+        }
         const sorted = self.sqlSorts(inSqlOrder($sorts))
         const tail = sqlPage(self.dialect, Page, hasOrder)
         head + compound + sorted + tail
@@ -151,6 +160,8 @@ methods sqlFilterCompiler {
     fn writeSets(&self, $operands own collections.List<SetOperand>) String {
         var pending = operands
         var sql = ""
+        var intersect = false
+        var other = false
         while !pending.IsEmpty() {
             match pending.PopFront() {
                 Some(operand): {
@@ -168,10 +179,17 @@ methods sqlFilterCompiler {
                         Intersect: " INTERSECT "
                         Except: " EXCEPT "
                     }
+                    match Kind {
+                        Intersect: { intersect = true }
+                        _: { other = true }
+                    }
                     sql = sql + operator + body
                 }
                 None: {}
             }
+        }
+        if intersect && other {
+            self.shapeError = .Some(.MixedSetOperations)
         }
         sql
     }

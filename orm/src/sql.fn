@@ -66,6 +66,7 @@ struct sqlFilterCompiler {
     reversed own collections.List<Value>
     position u64 = 0
     unsupportedVector bool = false
+    shapeError Option<QueryError> = .None
 
     fn finish(&self, $sql String) SqlFragment {
         var parameters = collections.NewList<Value>()
