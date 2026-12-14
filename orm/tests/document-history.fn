@@ -1,0 +1,32 @@
+package orm
+
+import std.env
+import std.fs
+import std.path
+import std.text
+
+test "document migration history reads Go records and writes durable unique IDs" {
+    const configured = env.Get("TMPDIR") else { panic("cannot read test artifact directory") }
+    const parent = match configured { Some(value): value None: "." }
+    const directory = fs.CreateTempDirectory(parent, "orm-history-") else { panic("cannot create history fixture") }
+    const file = path.Join(directory, ".history.json")
+    var history = DocumentFileHistory { Path = text.Copy(file) Limit = 8192 }
+    const missing = history.AppliedDocumentMigration("old") else { panic("cannot read absent history file") }
+    expect(!missing)
+    fs.WriteTextAtomic(file, "[{\"id\":\"old\",\"applied_at\":\"2025-01-02T03:04:05.001Z\"}]", 8192) else {
+        panic("cannot write Go history fixture")
+    }
+    const old = history.AppliedDocumentMigration("old") else { panic("cannot decode Go history") }
+    expect(old)
+    history.RecordDocumentMigration("new") else { panic("cannot persist new history ID") }
+    const stored = fs.ReadTextSync(file, 8192) else { panic("cannot read persisted history") }
+    expect(text.Contains(stored, "2025-01-02T03:04:05.001Z"))
+    var reopened = DocumentFileHistory { Path = text.Copy(file) Limit = 8192 }
+    const recorded = reopened.AppliedDocumentMigration("new") else { panic("cannot open saved history") }
+    expect(recorded)
+    reopened.RecordDocumentMigration("new") else { panic("cannot replay history write") }
+    const replay = fs.ReadTextSync(file, 8192) else { panic("cannot read replayed history") }
+    expect(replay == stored)
+    fs.RemoveFile(file) else { panic("cannot remove history fixture") }
+    fs.RemoveEmptyDirectory(directory) else { panic("cannot remove history fixture directory") }
+}

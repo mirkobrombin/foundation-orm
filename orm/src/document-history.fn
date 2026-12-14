@@ -1,0 +1,83 @@
+package orm
+
+import std.fs
+import std.json
+import std.path
+import std.text
+import std.time
+
+struct DocumentFileHistory implements DocumentMigrationHistory {
+    Path String
+    Limit u64
+
+    fn AppliedDocumentMigration(&self, id String) Result<bool, StoreError> {
+        const history = readDocumentHistory(self.Path, self.Limit) else failure { return .Err(failure) }
+        var records = history
+        const scanned = scanDocumentHistory(&records, id) else failure { return .Err(failure) }
+        .Ok(scanned.Found)
+    }
+
+    fn RecordDocumentMigration(&self, id String) Result<void, StoreError> {
+        const history = readDocumentHistory(self.Path, self.Limit) else failure { return .Err(failure) }
+        var records = history
+        const scanned = scanDocumentHistory(&records, id) else failure { return .Err(failure) }
+        const historySearch { Found Records } = scanned
+        if Found return .Ok
+        const stamp = time.Now().FormatUtc() else { return .Err(.InvalidStatement) }
+        var entry = json.NewObject()
+        entry.Set("id", .Text(text.Copy(id))) else { return .Err(.InvalidStatement) }
+        entry.Set("applied_at", .Text($stamp)) else { return .Err(.InvalidStatement) }
+        var updated = Records
+        updated.Add(.Object($entry))
+        const output = json.Stringify(.Array($updated)) else { return .Err(.InvalidStatement) }
+        const parent = path.Parent(self.Path)
+        if parent != "" {
+            fs.CreateDirectory(parent) else { return .Err(.Native(1)) }
+        }
+        fs.WriteTextAtomic(self.Path, output, self.Limit) else { return .Err(.Native(1)) }
+        .Ok
+    }
+}
+
+fn readDocumentHistory(file String, limit u64) Result<own json.Array, StoreError> {
+    const exists = fs.Exists(file) else { return .Err(.Native(1)) }
+    if !exists return .Ok(json.NewArray())
+    const source = fs.ReadTextSync(file, limit) else { return .Err(.Native(1)) }
+    if source == "" return .Ok(json.NewArray())
+    const decoded = json.Parse(source) else { return .Err(.InvalidStatement) }
+    match decoded {
+        Array(records): .Ok($records)
+        Null: .Ok(json.NewArray())
+        _: .Err(.InvalidStatement)
+    }
+}
+
+struct historySearch {
+    Found bool
+    Records own json.Array
+}
+
+fn scanDocumentHistory(&records json.Array, id String) Result<historySearch, StoreError> {
+    var restored = json.NewArray()
+    var found = false
+    while records.Len() > 0 {
+        match records.PopFront() {
+            Some(value): {
+                const item = match value {
+                    Object(fields): fields
+                    _: { return .Err(.InvalidStatement) }
+                }
+                var entry = item
+                const key = match entry.Take("id") {
+                    Some(raw): match raw { Text(value): value _: { return .Err(.InvalidStatement) } }
+                    None: { return .Err(.InvalidStatement) }
+                }
+                if key == id { found = true }
+                entry.Set("id", .Text($key)) else { return .Err(.InvalidStatement) }
+                restored.Add(.Object($entry))
+            }
+            None: {}
+        }
+    }
+    .Ok(historySearch { Found = found Records = restored })
+}
