@@ -29,3 +29,10 @@ extern c fn changedRows(result *const void) *const u8 as PQcmdTuples
 extern c fn unescapeBytea(value *const u8, size *usize) *u8 as PQunescapeBytea
 extern c fn freeMemory(data *void) void as PQfreemem
 extern c fn transactionStatus(connection *const void) i32 as PQtransactionStatus
+
+extern c fn sendQuery(
+    connection *void, sql *const u8, count i32, types *const u32,
+    values *const *const u8, lengths *const i32, formats *const i32, resultFormat i32
+) i32 as PQsendQueryParams
+extern c fn singleRows(connection *void) i32 as PQsetSingleRowMode
+extern c fn nextResult(connection *void) *void as PQgetResult

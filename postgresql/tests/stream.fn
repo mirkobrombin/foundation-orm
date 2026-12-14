@@ -1,0 +1,56 @@
+package orm.postgresql
+
+import orm
+import std.env
+
+test "PostgreSQL streams live rows and reuses the connection after stopping early" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const opened = OpenProvider(dsn) else { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Schema("CREATE TEMP TABLE stream_items (id bigint PRIMARY KEY)") else { panic("cannot create stream table") }
+    provider.Schema("INSERT INTO stream_items VALUES (1), (2), (3)") else { panic("cannot seed stream table") }
+
+    var first i64 = 0
+    provider.Stream(orderedStream(), fn($row orm.Row) Result<bool, orm.StoreError> capture(&first) {
+        var fields = row
+        first = streamID(&fields)
+        .Ok(false)
+    }) else { panic("cannot stream first row") }
+    expect(first == 1)
+
+    var sum i64 = 0
+    provider.Stream(orderedStream(), fn($row orm.Row) Result<bool, orm.StoreError> capture(&sum) {
+        var fields = row
+        sum += streamID(&fields)
+        .Ok(true)
+    }) else { panic("cannot stream all rows") }
+    expect(sum == 6)
+
+    expect(match provider.Stream(orderedStream(), failVisit) {
+        Ok: false
+        Err(error): match error { InvalidStatement: true _: false }
+    })
+    expect(match provider.Find("stream_items", orm.Value { Kind = .Integer Integer = 3 }) {
+        Ok(row): match row { Some(value): true None: false }
+        Err(error): false
+    })
+}
+
+fn orderedStream() orm.SelectQuery {
+    var query = orm.SelectFrom("stream_items")
+    query.OrderBy(orm.Sort { Field = orm.ColumnRef { Column = "id" } })
+    query
+}
+
+fn streamID(&fields orm.Row) i64 {
+    match fields.Get("id") { Some(value): value.Integer None: { panic("missing streamed ID") } }
+}
+
+fn failVisit($row orm.Row) Result<bool, orm.StoreError> {
+    discard row
+    .Err(.InvalidStatement)
+}

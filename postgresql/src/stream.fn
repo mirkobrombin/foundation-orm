@@ -1,0 +1,92 @@
+package orm.postgresql
+
+import orm
+import std.collections
+
+methods Provider {
+    // Visits each row as it arrives. Returning false ends the visit and drains the connection.
+    fn Stream(
+        &self, $query orm.SelectQuery, visit fn($orm.Row) Result<bool, orm.StoreError>
+    ) Result<void, orm.StoreError> {
+        const sql = orm.CompileSelectChecked(.PostgreSQL, $query) else failure { return .Err(.UnsupportedQuery) }
+        const orm.SqlFragment { Text Parameters } = sql
+        const bindings = encodeParameters($Parameters) else failure { return .Err(failure) }
+        self.connection.startStream(Text, $bindings) else failure { return .Err(failure) }
+        self.connection.visitRows(visit)
+    }
+}
+
+methods Connection {
+    fn startStream(
+        &self, sql String, $parameters own collections.List<Option<String>>
+    ) Result<void, orm.StoreError> {
+        const arguments = prepareParameters($parameters) else failure { return .Err(storeError($failure)) }
+        const statement = copyText(sql) else failure { return .Err(storeError($failure)) }
+        // SAFETY: libpq copies the command and binds before sending it.
+        unsafe {
+            const sent = sendQuery(
+                self.handle, statement, arguments.count, null<*const u32>(),
+                pointerCast<*const *const u8>(arguments.values), null<*const i32>(), null<*const i32>(), 0
+            )
+            release(statement)
+            if sent == 0 return .Err(.Native(1))
+            if singleRows(self.handle) == 1 return .Ok
+        }
+        self.drain()
+        .Err(.InvalidStatement)
+    }
+
+    fn visitRows(
+        &self, visit fn($orm.Row) Result<bool, orm.StoreError>
+    ) Result<void, orm.StoreError> {
+        var complete = false
+        while !complete {
+            // SAFETY: this method owns the connection's active query until it has been drained.
+            unsafe {
+                const handle = nextResult(self.handle)
+                if isNull(handle) {
+                    return .Err(.Native(1))
+                }
+                const result = own ResultSet { handle = handle }
+                const status = resultStatus(handle)
+                if status == 2 {
+                    complete = true
+                    continue
+                }
+                if status != 9 {
+                    const state = readCString(errorField(handle, 67))
+                    self.drain()
+                    return match state {
+                        Ok(code): .Err(storeError(.Statement($code)))
+                        Err(failure): .Err(.Native(status))
+                    }
+                }
+                const row = result.ReadRow(0) else failure {
+                    self.drain()
+                    return .Err(failure)
+                }
+                const next = visit($row) else failure {
+                    self.drain()
+                    return .Err(failure)
+                }
+                if !next {
+                    self.drain()
+                    return .Ok
+                }
+            }
+        }
+        self.drain()
+        .Ok
+    }
+
+    fn drain(&self) void {
+        // SAFETY: PGresult handles from this connection belong to the caller until PQclear.
+        unsafe {
+            var pending = nextResult(self.handle)
+            while !isNull(pending) {
+                clear(pending)
+                pending = nextResult(self.handle)
+            }
+        }
+    }
+}
