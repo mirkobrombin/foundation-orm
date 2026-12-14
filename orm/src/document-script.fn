@@ -1,0 +1,252 @@
+package orm
+
+import std.collections
+import std.fs
+import std.format
+import std.json
+import std.parse
+import std.text
+
+enum DocumentScriptError {
+    Read(fs.HostError)
+    Write(fs.HostError)
+    Parse(json.Error)
+    Encode(json.WriteError)
+    InvalidScript
+}
+
+fn DecodeDocumentMigration(source String) Result<DocumentMigration, DocumentScriptError> {
+    const data = json.Parse(source) else failure { return .Err(.Parse($failure)) }
+    const root = documentObject($data) else failure { return .Err(failure) }
+    var fields = root
+    const id = documentText(&fields, "id") else failure { return .Err(failure) }
+    const name = documentText(&fields, "name") else failure { return .Err(failure) }
+    const created = documentText(&fields, "created_at") else failure { return .Err(failure) }
+    if id == "" return .Err(.InvalidScript)
+    const raw = match fields.Take("steps") {
+        Some(value): match value {
+            Array(entries): entries
+            _: { return .Err(.InvalidScript) }
+        }
+        None: json.NewArray()
+    }
+    var entries = raw
+    var steps = collections.NewList<DocumentStep>()
+    while entries.Len() > 0 {
+        match entries.PopFront() {
+            Some(entry): {
+                const step = decodeDocumentStep($entry) else failure { return .Err(failure) }
+                steps.PushFront($step)
+            }
+            None: {}
+        }
+    }
+    .Ok(DocumentMigration { Id = id Name = name CreatedAt = created Steps = inSqlOrder($steps) })
+}
+
+fn ReadDocumentMigration(path String, limit u64) Result<DocumentMigration, DocumentScriptError> {
+    const data = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    DecodeDocumentMigration(data)
+}
+
+fn decodeDocumentStep($data json.Value) Result<DocumentStep, DocumentScriptError> {
+    const object = documentObject($data) else failure { return .Err(failure) }
+    var fields = object
+    const tag = documentText(&fields, "type") else failure { return .Err(failure) }
+    const kind = documentKind($tag)
+    const collection = documentText(&fields, "collection") else failure { return .Err(failure) }
+    const field = documentText(&fields, "field") else failure { return .Err(failure) }
+    const from = documentText(&fields, "from") else failure { return .Err(failure) }
+    const to = documentText(&fields, "to") else failure { return .Err(failure) }
+    const delimiter = documentText(&fields, "delimiter") else failure { return .Err(failure) }
+    const indexName = documentText(&fields, "index_name") else failure { return .Err(failure) }
+    const value = match fields.Take("value") { Some(found): found None: json.Value.Null }
+    const unique = match fields.Take("unique") {
+        Some(found): match found { Bool(flag): flag _: { return .Err(.InvalidScript) } }
+        None: false
+    }
+    const names = documentFields(&fields) else failure { return .Err(failure) }
+    const keys = documentIndexKeys(&fields) else failure { return .Err(failure) }
+    .Ok(DocumentStep {
+        Kind = kind Collection = collection Field = field From = from To = to Fields = names
+        Delimiter = delimiter Value = value IndexName = indexName IndexKeys = keys Unique = unique
+    })
+}
+
+fn documentObject($value json.Value) Result<own json.Object, DocumentScriptError> {
+    match value {
+        Object(fields): .Ok($fields)
+        _: .Err(.InvalidScript)
+    }
+}
+
+fn documentText(&fields json.Object, name String) Result<String, DocumentScriptError> {
+    match fields.Take(name) {
+        Some(value): match value {
+            Text(found): .Ok($found)
+            _: .Err(.InvalidScript)
+        }
+        None: .Ok("")
+    }
+}
+
+fn documentFields(&fields json.Object) Result<own collections.List<String>, DocumentScriptError> {
+    var values = collections.NewList<String>()
+    const found = match fields.Take("fields") {
+        Some(value): match value {
+            Array(entries): entries
+            _: { return .Err(.InvalidScript) }
+        }
+        None: { return .Ok($values) }
+    }
+    var names = found
+    while names.Len() > 0 {
+        match names.PopFront() {
+            Some(item): match item {
+                Text(name): values.PushFront($name)
+                _: { return .Err(.InvalidScript) }
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($values))
+}
+
+fn documentIndexKeys(&fields json.Object) Result<own collections.List<DocumentIndexKey>, DocumentScriptError> {
+    var values = collections.NewList<DocumentIndexKey>()
+    const found = match fields.Take("index_keys") {
+        Some(value): {
+            const object = documentObject($value) else failure { return .Err(failure) }
+            object
+        }
+        None: { return .Ok($values) }
+    }
+    var index = found
+    while index.Len() > 0 {
+        match index.PopFront() {
+            Some(entry): {
+                const json.ObjectEntry { Key Value } = entry
+                const direction = match Value {
+                    Number(raw): {
+                        const number = parse.I64(raw) else { return .Err(.InvalidScript) }
+                        number
+                    }
+                    _: { return .Err(.InvalidScript) }
+                }
+                values.PushFront(DocumentIndexKey { Field = Key Direction = direction })
+            }
+            None: {}
+        }
+    }
+    .Ok(collections.Sort<DocumentIndexKey>($values, compareDocumentIndexKeys))
+}
+
+fn documentKind($tag String) DocumentStepKind {
+    if tag == "backfill_field" return .BackfillField
+    if tag == "rename_field" return .RenameField
+    if tag == "split_field" return .SplitField
+    if tag == "merge_fields" return .MergeFields
+    if tag == "create_index" return .CreateIndex
+    if tag == "drop_index" return .DropIndex
+    .Unknown($tag)
+}
+
+fn EncodeDocumentMigration($migration DocumentMigration) Result<String, DocumentScriptError> {
+    const DocumentMigration { Id Name CreatedAt Steps } = migration
+    if Id == "" return .Err(.InvalidScript)
+    var fields = json.NewObject()
+    putDocumentValue(&fields, "id", .Text($Id)) else failure { return .Err(failure) }
+    putDocumentValue(&fields, "name", .Text($Name)) else failure { return .Err(failure) }
+    putDocumentValue(&fields, "created_at", .Text($CreatedAt)) else failure { return .Err(failure) }
+    var steps = Steps
+    var entries = json.NewArray()
+    while !steps.IsEmpty() {
+        match steps.PopFront() {
+            Some(step): {
+                const encoded = encodeDocumentStep($step) else failure { return .Err(failure) }
+                entries.Add(.Object($encoded))
+            }
+            None: {}
+        }
+    }
+    putDocumentValue(&fields, "steps", .Array($entries)) else failure { return .Err(failure) }
+    const source = json.Stringify(.Object($fields)) else failure { return .Err(.Encode($failure)) }
+    .Ok($source)
+}
+
+fn WriteDocumentMigration(
+    path String, $migration DocumentMigration, limit u64
+) Result<void, DocumentScriptError> {
+    const source = EncodeDocumentMigration($migration) else failure { return .Err(failure) }
+    fs.WriteTextAtomic(path, source, limit) else failure { return .Err(.Write(failure)) }
+    .Ok
+}
+
+fn encodeDocumentStep($step DocumentStep) Result<own json.Object, DocumentScriptError> {
+    const DocumentStep { Kind Collection Field From To Fields Delimiter Value IndexName IndexKeys Unique } = step
+    var result = json.NewObject()
+    putDocumentValue(&result, "type", .Text(documentKindName(Kind))) else failure { return .Err(failure) }
+    putDocumentValue(&result, "collection", .Text($Collection)) else failure { return .Err(failure) }
+    putDocumentText(&result, "field", $Field) else failure { return .Err(failure) }
+    putDocumentText(&result, "from", $From) else failure { return .Err(failure) }
+    putDocumentText(&result, "to", $To) else failure { return .Err(failure) }
+    putDocumentText(&result, "delimiter", $Delimiter) else failure { return .Err(failure) }
+    putDocumentText(&result, "index_name", $IndexName) else failure { return .Err(failure) }
+    putDocumentValue(&result, "value", $Value) else failure { return .Err(failure) }
+    if Unique {
+        putDocumentValue(&result, "unique", .Bool(true)) else failure { return .Err(failure) }
+    }
+
+    var fields = Fields
+    if !fields.IsEmpty() {
+        var encoded = json.NewArray()
+        while !fields.IsEmpty() {
+            match fields.PopFront() {
+                Some(name): encoded.Add(.Text($name))
+                None: {}
+            }
+        }
+        putDocumentValue(&result, "fields", .Array($encoded)) else failure { return .Err(failure) }
+    }
+    var index = IndexKeys
+    if !index.IsEmpty() {
+        var encoded = json.NewObject()
+        while !index.IsEmpty() {
+            match index.PopFront() {
+                Some(key): {
+                    const DocumentIndexKey { Field Direction } = key
+                    putDocumentValue(&encoded, Field, .Number(format.I64(Direction))) else failure { return .Err(failure) }
+                }
+                None: {}
+            }
+        }
+        putDocumentValue(&result, "index_keys", .Object($encoded)) else failure { return .Err(failure) }
+    }
+    .Ok($result)
+}
+
+fn documentKindName(kind DocumentStepKind) String {
+    match kind {
+        BackfillField: "backfill_field"
+        RenameField: "rename_field"
+        SplitField: "split_field"
+        MergeFields: "merge_fields"
+        CreateIndex: "create_index"
+        DropIndex: "drop_index"
+        Unknown(tag): text.Copy(tag)
+    }
+}
+
+fn putDocumentText(&object json.Object, key String, $value String) Result<void, DocumentScriptError> {
+    if value == "" return .Ok
+    putDocumentValue(&object, key, .Text($value))
+}
+
+fn putDocumentValue(&object json.Object, key String, $value json.Value) Result<void, DocumentScriptError> {
+    object.Set(text.Copy(key), $value) else { return .Err(.InvalidScript) }
+    .Ok
+}
+
+fn compareDocumentIndexKeys(left DocumentIndexKey, right DocumentIndexKey) i32 {
+    text.Compare(left.Field, right.Field)
+}

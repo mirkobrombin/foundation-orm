@@ -1,0 +1,111 @@
+package orm
+
+import std.collections
+import std.json
+import std.text
+
+enum DocumentStepKind {
+    BackfillField
+    RenameField
+    SplitField
+    MergeFields
+    CreateIndex
+    DropIndex
+    Unknown(String)
+}
+
+struct DocumentStep {
+    Kind DocumentStepKind
+    Collection String
+    Field String = ""
+    From String = ""
+    To String = ""
+    Fields own collections.List<String>
+    Delimiter String = ""
+    Value json.Value = .Null
+    IndexName String = ""
+    IndexKeys own collections.List<DocumentIndexKey>
+    Unique bool = false
+}
+
+struct DocumentIndexKey {
+    Field String
+    Direction i64
+}
+
+struct DocumentMigration {
+    Id String
+    Name String
+    CreatedAt String
+    Steps own collections.List<DocumentStep>
+}
+
+contract DocumentMigrationExecutor {
+    fn ApplyDocumentStep(&self, $step DocumentStep) Result<void, StoreError>
+}
+
+contract DocumentMigrationHistory {
+    fn AppliedDocumentMigration(&self, id String) Result<bool, StoreError>
+    fn RecordDocumentMigration(&self, id String) Result<void, StoreError>
+}
+
+enum DocumentMigrationStage {
+    ReadHistory
+    ApplyStep
+    WriteHistory
+}
+
+struct DocumentMigrationFailure {
+    Completed i32
+    Id String
+    Stage DocumentMigrationStage
+    Cause StoreError
+}
+
+// Applies scripts in order and records them only after their steps succeed.
+fn ApplyDocumentMigrations(
+    &executor DocumentMigrationExecutor, &history DocumentMigrationHistory,
+    $scripts own collections.List<DocumentMigration>
+) Result<i32, DocumentMigrationFailure> {
+    var pending = scripts
+    var completed i32 = 0
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(migration): {
+                const DocumentMigration { Id Name CreatedAt Steps } = migration
+                const applied = history.AppliedDocumentMigration(Id) else failure {
+                    return .Err(DocumentMigrationFailure {
+                        Completed = completed Id = text.Copy(Id) Stage = .ReadHistory Cause = failure
+                    })
+                }
+                if applied continue
+                var operations = Steps
+                while !operations.IsEmpty() {
+                    match operations.PopFront() {
+                        Some(step): {
+                            if !knownDocumentStep(step.Kind) continue
+                            executor.ApplyDocumentStep($step) else failure {
+                                return .Err(DocumentMigrationFailure {
+                                    Completed = completed Id = text.Copy(Id) Stage = .ApplyStep Cause = failure
+                                })
+                            }
+                        }
+                        None: {}
+                    }
+                }
+                history.RecordDocumentMigration(Id) else failure {
+                    return .Err(DocumentMigrationFailure {
+                        Completed = completed Id = text.Copy(Id) Stage = .WriteHistory Cause = failure
+                    })
+                }
+                completed += 1
+            }
+            None: {}
+        }
+    }
+    .Ok(completed)
+}
+
+fn knownDocumentStep(kind DocumentStepKind) bool {
+    match kind { Unknown(tag): false _: true }
+}

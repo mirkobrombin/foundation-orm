@@ -1,0 +1,88 @@
+package orm
+
+import std.collections
+import std.text
+
+struct documentTestExecutor implements DocumentMigrationExecutor {
+    Calls i32 = 0
+    Failure bool = false
+
+    fn ApplyDocumentStep(&self, $step DocumentStep) Result<void, StoreError> {
+        self.Calls += 1
+        if self.Failure && step.Field == "stop" return .Err(.InvalidStatement)
+        .Ok
+    }
+}
+
+struct documentTestHistory implements DocumentMigrationHistory {
+    Applied Row
+
+    fn AppliedDocumentMigration(&self, id String) Result<bool, StoreError> {
+        .Ok(match self.Applied.Get(id) { Some(value): true None: false })
+    }
+
+    fn RecordDocumentMigration(&self, id String) Result<void, StoreError> {
+        self.Applied.Set(text.Copy(id), Value { Kind = .Null })
+        .Ok
+    }
+}
+
+test "NoSQL migration codec preserves index directions in deterministic key order" {
+    const source = "{\"id\":\"001\",\"name\":\"people\",\"created_at\":\"2026-04-04T10:00:00Z\"," +
+        "\"steps\":[{\"type\":\"backfill_field\",\"collection\":\"people\",\"field\":\"preferences\"," +
+        "\"value\":{\"notifications\":true}},{\"type\":\"create_index\",\"collection\":\"people\"," +
+        "\"index_name\":\"siblings\",\"index_keys\":{\"tenant\":1,\"created_at\":-1},\"unique\":true}]}"
+    const parsed = DecodeDocumentMigration(source) else { panic("cannot read script") }
+    const encoded = EncodeDocumentMigration($parsed) else { panic("cannot write script") }
+    const script = DecodeDocumentMigration(encoded) else { panic("cannot reload script") }
+    const DocumentMigration { Id Name CreatedAt Steps } = script
+    expect(Id == "001" && Name == "people" && CreatedAt == "2026-04-04T10:00:00Z")
+    var steps = Steps
+    expect(steps.Len() == 2)
+    expect(match steps.PopFront() {
+        Some(step): documentKindName(step.Kind) == "backfill_field" && step.Field == "preferences"
+        None: false
+    })
+    const found = match steps.PopFront() { Some(step): step None: { panic("missing index step") } }
+    const DocumentStep { Kind Collection Field From To Fields Delimiter Value IndexName IndexKeys Unique } = found
+    expect(Unique && IndexName == "siblings")
+    var keys = IndexKeys
+    expect(match keys.PopFront() { Some(key): key.Field == "created_at" && key.Direction == -1 None: false })
+    expect(match keys.PopFront() { Some(key): key.Field == "tenant" && key.Direction == 1 None: false })
+}
+
+test "NoSQL migration runner records only successful scripts and retries the remaining prefix" {
+    var executor = documentTestExecutor { Failure = true }
+    var history = documentTestHistory { Applied = NewRow() }
+    const failed = ApplyDocumentMigrations(&executor, &history, exampleDocumentMigrations())
+    expect(match failed {
+        Ok(completed): false
+        Err(result): result.Completed == 1 && result.Id == "002" &&
+            match result.Stage { ApplyStep: true _: false }
+    })
+    expect(executor.Calls == 2)
+    expect(match history.AppliedDocumentMigration("002") { Ok(value): !value Err(error): false })
+    executor.Failure = false
+    expect(match ApplyDocumentMigrations(&executor, &history, exampleDocumentMigrations()) {
+        Ok(completed): completed == 1
+        Err(error): false
+    })
+    expect(executor.Calls == 3)
+    expect(match ApplyDocumentMigrations(&executor, &history, exampleDocumentMigrations()) {
+        Ok(completed): completed == 0
+        Err(error): false
+    })
+}
+
+fn exampleDocumentMigrations() own collections.List<DocumentMigration> {
+    var scripts = collections.NewList<DocumentMigration>()
+    const last = DecodeDocumentMigration("{\"id\":\"002\",\"steps\":[{\"type\":\"drop_index\",\"field\":\"stop\"}]}") else {
+        panic("cannot decode second fixture")
+    }
+    const first = DecodeDocumentMigration("{\"id\":\"001\",\"steps\":[{\"type\":\"rename_field\"}]}") else {
+        panic("cannot decode first fixture")
+    }
+    scripts.PushFront($last)
+    scripts.PushFront($first)
+    scripts
+}
