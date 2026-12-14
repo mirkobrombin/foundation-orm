@@ -1,0 +1,36 @@
+package orm
+
+test "two decoded snapshots produce a migration without source model access" {
+    const before = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "old" Type = .Text }
+    ]
+    const after = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "label" Type = .Text Nullable = true }
+    ]
+    const plan = PlanSnapshotDiff(
+        decodedModel("users", before), decodedModel("users", after)
+    ) else failure { panic("cannot diff saved model") }
+    const composed = CompileMigration(.SQLite, $plan) else failure { panic("cannot render model changes") }
+    var steps = composed
+    expect(match steps.PopFront() {
+        Some(sql): sql == "ALTER TABLE \"users\" ADD COLUMN \"label\" TEXT"
+        None: false
+    })
+    expect(match steps.PopFront() {
+        Some(sql): sql == "ALTER TABLE \"users\" DROP COLUMN \"old\""
+        None: false
+    })
+    expect(steps.IsEmpty())
+    expect(match PlanSnapshotDiff(decodedModel("users", before), decodedModel("groups", after)) {
+        Ok(other): false
+        Err(error): match error { DifferentTables: true }
+    })
+}
+
+fn decodedModel(table String, columns [ColumnDef]) Snapshot {
+    const bytes = EncodeSnapshot(table, columns) else failure { panic("cannot encode model") }
+    const decoded = DecodeSnapshot(bytes) else failure { panic("cannot decode model") }
+    decoded
+}

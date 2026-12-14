@@ -11,7 +11,7 @@ enum MigrationOp {
 
 // Computes changes for an existing table from its current and desired column definitions.
 fn DiffColumns(current [ColumnDef], target [ColumnDef]) own collections.List<MigrationOp> {
-    diffStoredColumns(copyColumns(current), target)
+    diffStoredColumns(copyColumns(current), copyColumns(target))
 }
 
 fn copyColumns(source [ColumnDef]) own collections.List<ColumnDef> {
@@ -26,22 +26,23 @@ fn copyColumns(source [ColumnDef]) own collections.List<ColumnDef> {
 
 fn diffStoredColumns(
     $current own collections.List<ColumnDef>,
-    target [ColumnDef]
+    $target own collections.List<ColumnDef>
 ) own collections.List<MigrationOp> {
     var old = current
+    var pending = target
     var reversed = collections.NewList<MigrationOp>()
-    var index usize = 0
-    while index < len(target) {
-        const column = target[index].Copy()
-        match takeColumn(&old, column.Name) {
-            None: reversed.PushFront(.AddColumn($column))
-            Some(previous): {
-                if !column.SameDefinition(previous) {
-                    reversed.PushFront(.AlterColumn($column))
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): match takeColumn(&old, column.Name) {
+                None: reversed.PushFront(.AddColumn($column))
+                Some(previous): {
+                    if !column.SameDefinition(previous) {
+                        reversed.PushFront(.AlterColumn($column))
+                    }
                 }
             }
+            None: {}
         }
-        index += 1
     }
     while !old.IsEmpty() {
         match old.PopFront() {
@@ -50,14 +51,7 @@ fn diffStoredColumns(
         }
     }
 
-    var operations = collections.NewList<MigrationOp>()
-    while !reversed.IsEmpty() {
-        match reversed.PopFront() {
-            Some(operation): operations.PushFront($operation)
-            None: {}
-        }
-    }
-    operations
+    inSqlOrder($reversed)
 }
 
 fn takeColumn(&columns collections.List<ColumnDef>, name String) Option<ColumnDef> {
@@ -132,22 +126,38 @@ fn PlanSnapshot($current Snapshot, target [ColumnDef]) TableMigration {
     const Snapshot { Table Columns } = current
     TableMigration {
         Table = Table
-        Change = changeStoredTable($Columns, target)
+        Change = changeStoredTable($Columns, copyColumns(target))
         Indexes = collections.NewList<IndexOp>()
     }
 }
 
-fn tableChange(current [ColumnDef], target [ColumnDef]) TableChange {
-    changeStoredTable(copyColumns(current), target)
+enum SnapshotDiffError {
+    DifferentTables
 }
 
-fn changeStoredTable($current own collections.List<ColumnDef>, target [ColumnDef]) TableChange {
-    if len(target) == 0 {
+// Plans the change between two previously saved versions of one table.
+fn PlanSnapshotDiff($current Snapshot, $target Snapshot) Result<TableMigration, SnapshotDiffError> {
+    const Snapshot { Table as table Columns as before } = current
+    const Snapshot { Table as desired Columns as after } = target
+    if table != desired return .Err(.DifferentTables)
+    .Ok(TableMigration {
+        Table = table
+        Change = changeStoredTable($before, $after)
+        Indexes = collections.NewList<IndexOp>()
+    })
+}
+
+fn tableChange(current [ColumnDef], target [ColumnDef]) TableChange {
+    changeStoredTable(copyColumns(current), copyColumns(target))
+}
+
+fn changeStoredTable($current own collections.List<ColumnDef>, $target own collections.List<ColumnDef>) TableChange {
+    if target.IsEmpty() {
         if current.IsEmpty() return .Unchanged
         return .Drop
     }
-    if current.IsEmpty() return .Create(copyColumns(target))
-    const operations = diffStoredColumns($current, target)
+    if current.IsEmpty() return .Create($target)
+    const operations = diffStoredColumns($current, $target)
     if operations.IsEmpty() return .Unchanged
     .Alter($operations)
 }
