@@ -23,7 +23,7 @@ fn encodeColumn(definition ColumnDef) json.Value {
     values.Add(.Bool(definition.Nullable))
     values.Add(.Bool(definition.Computed))
     values.Add(.Text(text.Copy(definition.Default)))
-    if definition.Reference.Table != "" || definition.Reference.Column != "" {
+    if !definition.Reference.empty() {
         values.Add(.Text(text.Copy(definition.SqlType)))
         values.Add(encodeReference(definition.Reference))
     } else {

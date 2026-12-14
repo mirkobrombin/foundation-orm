@@ -113,7 +113,7 @@ fn createTable(
 }
 
 fn foreignKeyDdl(dialect SqlDialect, column ColumnDef) Result<String, DdlError> {
-    if column.Reference.Table == "" && column.Reference.Column == "" return .Ok("")
+    if column.Reference.empty() return .Ok("")
     const clause = referenceDdl(dialect, column.Reference) else failure { return .Err(failure) }
     .Ok("FOREIGN KEY (" + SqlIdentifier(dialect, column.Name) + ")" + clause)
 }
@@ -231,7 +231,7 @@ fn alterTable(dialect SqlDialect, table String, $change MigrationOp) Result<Stri
         AddColumn(column): {
             const keyword = match dialect { SQLServer: " ADD " _: " ADD COLUMN " }
             const definition = columnDdl(dialect, column, true) else failure { return .Err(failure) }
-            if column.Reference.Table == "" && column.Reference.Column == "" {
+            if column.Reference.empty() {
                 return .Ok(prefix + keyword + definition)
             }
             const clause = referenceDdl(dialect, column.Reference) else failure { return .Err(failure) }

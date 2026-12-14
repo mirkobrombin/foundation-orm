@@ -15,6 +15,16 @@ struct ColumnReference {
     Table String = ""
     Column String = ""
     OnDelete DeleteAction = .Default
+
+    fn Copy(self) ColumnReference {
+        ColumnReference {
+            Table = text.Copy(self.Table) Column = text.Copy(self.Column) OnDelete = self.OnDelete
+        }
+    }
+
+    fn empty(self) bool {
+        self.Table == "" && self.Column == ""
+    }
 }
 
 struct ColumnDef {
@@ -38,11 +48,7 @@ struct ColumnDef {
             Computed = self.Computed
             Default = text.Copy(self.Default)
             SqlType = text.Copy(self.SqlType)
-            Reference = ColumnReference {
-                Table = text.Copy(self.Reference.Table)
-                Column = text.Copy(self.Reference.Column)
-                OnDelete = self.Reference.OnDelete
-            }
+            Reference = self.Reference.Copy()
         }
     }
 

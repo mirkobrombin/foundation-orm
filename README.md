@@ -45,6 +45,8 @@ definitions. `WriteSnapshot` and `ReadSnapshot` persist the column model for
 same transaction supplied by the adapter.
 Set a column's `Reference` to include a foreign key when creating a table or
 adding the column.
+`ReferenceForRelation` and `PlanRelatedTable` build these references from
+declared relationships.
 
 On SQLite, use `IntrospectSchema` to read live tables and column definitions.
 `IntrospectIndexes` and `IntrospectForeignKeys` expose the index and foreign-key

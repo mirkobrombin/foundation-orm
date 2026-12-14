@@ -1,0 +1,81 @@
+package orm
+
+import std.collections
+import std.text
+
+// Identifies the table and column where a relationship's foreign key is stored.
+struct RelationReference {
+    Table String
+    Column String
+    Reference ColumnReference
+}
+
+// Resolves the reference using the owning table and the related model's columns.
+fn ReferenceForRelation(
+    ownerTable String, relation Relation, targetFields [ModelColumn]
+) Option<RelationReference> {
+    match relation.Kind {
+        BelongsTo: .Some(RelationReference {
+            Table = text.Copy(ownerTable)
+            Column = text.Copy(relation.LocalKey)
+            Reference = ColumnReference {
+                Table = text.Copy(relation.TargetTable)
+                Column = referenceKey(targetFields, relation.ForeignKey)
+                OnDelete = relation.OnDelete
+            }
+        })
+        ManyToMany: .None
+        _: .Some(RelationReference {
+            Table = text.Copy(relation.TargetTable)
+            Column = text.Copy(relation.ForeignKey)
+            Reference = ColumnReference {
+                Table = text.Copy(ownerTable)
+                Column = text.Copy(relation.LocalKey)
+                OnDelete = relation.OnDelete
+            }
+        })
+    }
+}
+
+fn referenceKey(columns [ModelColumn], fallback String) String {
+    for column in columns {
+        if column.Definition.PrimaryKey return text.Copy(column.Definition.Name)
+    }
+    text.Copy(fallback)
+}
+
+// Plans table changes with references derived from the declared model relationships.
+fn PlanRelatedTable(
+    $table String, current [ColumnDef], target [ColumnDef], references [RelationReference]
+) TableMigration {
+    var columns = collections.NewList<ColumnDef>()
+    var index = len(target)
+    while index > 0 {
+        index -= 1
+        columns.PushFront(applyRelationReferences(table, target[index], references))
+    }
+    TableMigration {
+        Table = table
+        Change = changeStoredTable(copyColumns(current), $columns)
+        Indexes = collections.NewList<IndexOp>()
+    }
+}
+
+fn applyRelationReferences(table String, column ColumnDef, references [RelationReference]) ColumnDef {
+    var target = column.Copy()
+    for reference in references {
+        if reference.Table != table || reference.Column != target.Name continue
+        if target.Reference.empty() {
+            target.Reference = reference.Reference.Copy()
+            continue
+        }
+        if target.Reference.Table == reference.Reference.Table &&
+            target.Reference.Column == reference.Reference.Column {
+            match target.Reference.OnDelete {
+                Default: { target.Reference.OnDelete = reference.Reference.OnDelete }
+                _: {}
+            }
+        }
+    }
+    target
+}

@@ -1,0 +1,45 @@
+package orm
+
+import std.text
+
+test "relationships derive a foreign key with the target key and merge its delete behavior" {
+    const parents = [
+        ModelColumn { Member = "key" Definition = ColumnDef { Name = "user_key" Type = .Integer PrimaryKey = true } }
+    ]
+    const owner = Relation {
+        Member = "owner" Kind = .BelongsTo TargetTable = "users" LocalKey = "owner_key" ForeignKey = "id"
+        JoinTable = "" JoinLocalKey = "" JoinForeignKey = "" OnDelete = .Default
+    }
+    const dependents = Relation {
+        Member = "posts" Kind = .OneToMany TargetTable = "posts" LocalKey = "user_key" ForeignKey = "owner_key"
+        JoinTable = "" JoinLocalKey = "" JoinForeignKey = "" OnDelete = .Cascade
+    }
+    const linked = Relation {
+        Member = "groups" Kind = .ManyToMany TargetTable = "groups" LocalKey = "user_key" ForeignKey = "id"
+        JoinTable = "user_groups" JoinLocalKey = "user_key" JoinForeignKey = "group_id" OnDelete = .Default
+    }
+    const fromOwner = match ReferenceForRelation("posts", owner, parents) {
+        Some(reference): reference
+        None: { panic("expected belongs-to reference") }
+    }
+    const fromParent = match ReferenceForRelation("users", dependents, parents) {
+        Some(reference): reference
+        None: { panic("expected has-many reference") }
+    }
+    expect(match ReferenceForRelation("users", linked, parents) { Some(reference): false None: true })
+
+    const columns = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "owner_key" Type = .Integer }
+    ]
+    const references = [$fromOwner, $fromParent]
+    const empty [0]ColumnDef = []
+    const plan = PlanRelatedTable("posts", empty, columns, references)
+    const generated = CompileMigration(.MySQL, $plan) else failure { panic("cannot render foreign key") }
+    var statements = generated
+    expect(match statements.PopFront() {
+        Some(sql): text.Contains(sql, "FOREIGN KEY (`owner_key`) REFERENCES `users` (`user_key`) ON DELETE CASCADE")
+        None: false
+    })
+    expect(statements.IsEmpty())
+}
