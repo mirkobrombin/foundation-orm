@@ -1,0 +1,56 @@
+package orm.odbc
+
+import orm
+import std.collections
+import std.env
+
+test "MySQL ODBC batch insert preserves defaults and isolates a failed run in a savepoint" {
+    const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
+    var provider = opened
+    provider.Schema("CREATE TEMPORARY TABLE batch_items (id BIGINT PRIMARY KEY, label VARCHAR(100) DEFAULT 'default') " +
+        "ENGINE=InnoDB") else { panic("cannot create batch fixture") }
+    var initial = collections.NewList<orm.Row>()
+    initial.PushFront(odbcBatchRow(3))
+    initial.PushFront(odbcBatchRow(2))
+    var named = odbcBatchRow(1)
+    named.Set("label", orm.Value { Kind = .Text Text = "named" })
+    initial.PushFront($named)
+    provider.InsertBatch("batch_items", $initial) else { panic("cannot insert the first batch") }
+    const selected = provider.Find("batch_items", orm.Value { Kind = .Integer Integer = 2 }) else {
+        panic("cannot read defaulted row")
+    }
+    var item = match selected { Some(row): row None: { panic("defaulted row missing") } }
+    expect(match item.Get("label") { Some(value): value.Text == "default" None: false })
+
+    provider.Begin() else { panic("cannot begin caller transaction") }
+    provider.Insert("batch_items", orm.Value { Kind = .Integer Integer = 4 }, orm.NewRow()) else {
+        panic("cannot insert caller transaction row")
+    }
+    var invalid = collections.NewList<orm.Row>()
+    invalid.PushFront(odbcBatchRow(3))
+    var earlier = odbcBatchRow(5)
+    earlier.Set("label", orm.Value { Kind = .Text Text = "rolled back" })
+    invalid.PushFront($earlier)
+    expect(match provider.InsertBatch("batch_items", $invalid) { Ok: false Err(error): true })
+    provider.Commit() else { panic("batch failure closed caller transaction") }
+
+    const retained = provider.Find("batch_items", orm.Value { Kind = .Integer Integer = 4 }) else {
+        panic("cannot find caller transaction row")
+    }
+    expect(match retained { Some(row): true None: false })
+    const undone = provider.Find("batch_items", orm.Value { Kind = .Integer Integer = 5 }) else {
+        panic("cannot check savepoint rollback")
+    }
+    expect(match undone { Some(row): false None: true })
+}
+
+fn odbcBatchRow(id i64) orm.Row {
+    var row = orm.NewRow()
+    row.Set("id", orm.Value { Kind = .Integer Integer = id })
+    row
+}

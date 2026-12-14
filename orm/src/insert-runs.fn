@@ -25,6 +25,11 @@ fn CompileInsertRuns(
                 if run.IsEmpty() {
                     shape = row.Copy()
                     capacity = if row.IsEmpty() { 1 } else { bindLimit / row.Len() }
+                    if capacity <= 0 return .Err(.BindLimit)
+                    match dialect {
+                        SQLServer: { if capacity > 1000 { capacity = 1000 } }
+                        _: {}
+                    }
                 }
                 run.PushFront($row)
             }

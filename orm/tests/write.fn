@@ -41,3 +41,21 @@ test "batch insert aligns fields by name rather than row insertion order" {
     expect(match bound.PopFront() { Some(value): value.Integer == 2 None: false })
     expect(match bound.PopFront() { Some(value): value.Text == "Lin" None: false })
 }
+
+test "SQL Server batch insert splits one-column rows at the table constructor limit" {
+    var rows = collections.NewList<Row>()
+    var id i64 = 1001
+    while id > 0 {
+        var row = NewRow()
+        row.Set("id", Value { Kind = .Integer Integer = id })
+        rows.PushFront($row)
+        id -= 1
+    }
+    const plan = CompileInsertRuns(.SQLServer, "items", $rows, 2097) else { panic("cannot compile batch runs") }
+    var runs = plan
+    expect(runs.Len() == 2)
+    const first = match runs.PopFront() { Some(run): run None: { panic("first run missing") } }
+    const last = match runs.PopFront() { Some(run): run None: { panic("second run missing") } }
+    expect(first.Parameters.Len() == 1000)
+    expect(last.Parameters.Len() == 1)
+}

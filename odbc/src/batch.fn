@@ -1,0 +1,71 @@
+package orm.odbc
+
+import orm
+import std.collections
+
+methods Provider {
+    fn InsertBatch(&self, table String, $rows own collections.List<orm.Row>) Result<void, orm.StoreError> {
+        if rows.IsEmpty() return .Ok
+        const limit i32 = match self.dialect {
+            SQLServer: 2097
+            _: 65535
+        }
+        const statements = orm.CompileInsertRuns(self.dialect, table, $rows, limit) else {
+            return .Err(.InvalidStatement)
+        }
+        const nested = self.connection.transaction
+        self.beginInsertBatch(nested) else failure { return .Err(failure) }
+        self.writeInsertRuns($statements) else failure {
+            self.rollbackInsertBatch(nested)
+            return .Err(failure)
+        }
+        self.finishInsertBatch(nested) else failure {
+            self.rollbackInsertBatch(nested)
+            return .Err(failure)
+        }
+        .Ok
+    }
+
+    fn beginInsertBatch(&self, nested bool) Result<void, orm.StoreError> {
+        if !nested return self.Begin()
+        match self.dialect {
+            SQLServer: self.Schema("SAVE TRANSACTION orm_insert_batch")
+            _: self.Schema("SAVEPOINT orm_insert_batch")
+        }
+    }
+
+    fn finishInsertBatch(&self, nested bool) Result<void, orm.StoreError> {
+        if !nested return self.Commit()
+        match self.dialect {
+            SQLServer: .Ok
+            _: self.Schema("RELEASE SAVEPOINT orm_insert_batch")
+        }
+    }
+
+    fn rollbackInsertBatch(&self, nested bool) void {
+        if !nested {
+            discard self.Rollback()
+            return
+        }
+        match self.dialect {
+            SQLServer: { discard self.Schema("ROLLBACK TRANSACTION orm_insert_batch") }
+            _: {
+                discard self.Schema("ROLLBACK TO SAVEPOINT orm_insert_batch")
+                discard self.Schema("RELEASE SAVEPOINT orm_insert_batch")
+            }
+        }
+    }
+
+    fn writeInsertRuns(&self, $statements own collections.List<orm.SqlFragment>) Result<void, orm.StoreError> {
+        var pending = statements
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(statement): {
+                    const affected = self.write($statement) else failure { return .Err(failure) }
+                }
+                None: {}
+            }
+        }
+        .Ok
+    }
+}
