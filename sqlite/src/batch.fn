@@ -1,0 +1,83 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+methods Provider {
+    // Inserts a batch in order, preserving omitted column defaults and rolling back as a unit.
+    fn InsertBatch(
+        &self, table String, $rows own collections.List<orm.Row>
+    ) Result<void, orm.StoreError> {
+        if rows.IsEmpty() return .Ok
+        self.Schema("SAVEPOINT orm_insert_batch") else failure { return .Err(failure) }
+        self.writeInsertRuns(table, $rows) else failure {
+            self.rollbackInsertBatch()
+            return .Err(failure)
+        }
+        self.Schema("RELEASE orm_insert_batch") else failure {
+            self.rollbackInsertBatch()
+            return .Err(failure)
+        }
+        .Ok
+    }
+
+    fn writeInsertRuns(
+        &self, table String, $rows own collections.List<orm.Row>
+    ) Result<void, orm.StoreError> {
+        var pending = rows
+        var run = collections.NewList<orm.Row>()
+        var shape = orm.NewRow()
+        var capacity i32 = 0
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(next): {
+                    var row = next
+                    if !run.IsEmpty() && (run.Len() >= capacity || !sameColumns(&shape, &row)) {
+                        self.insertRun(table, inOrder($run)) else failure { return .Err(failure) }
+                        run = collections.NewList<orm.Row>()
+                    }
+                    if run.IsEmpty() {
+                        shape = row.Copy()
+                        capacity = if row.IsEmpty() { 1 } else { 900 / row.Len() }
+                    }
+                    run.PushFront($row)
+                }
+                None: {}
+            }
+        }
+        self.insertRun(table, inOrder($run))
+    }
+
+    fn insertRun(
+        &self, table String, $rows own collections.List<orm.Row>
+    ) Result<void, orm.StoreError> {
+        const compiled = orm.CompileInsertBatch(.SQLite, table, $rows) else failure {
+            return .Err(.InvalidStatement)
+        }
+        const orm.SqlFragment { Text Parameters } = compiled
+        self.run(Text, $Parameters)
+    }
+
+    fn rollbackInsertBatch(&self) void {
+        // The original write error is returned by InsertBatch.
+        discard self.Schema("ROLLBACK TO orm_insert_batch")
+        discard self.Schema("RELEASE orm_insert_batch")
+    }
+}
+
+fn sameColumns(&left orm.Row, &right orm.Row) bool {
+    if left.Len() != right.Len() return false
+    var pending = orm.TakeCells(left.Copy())
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(cell): {
+                match right.Get(cell.Column) {
+                    None: { return false }
+                    Some(value): {}
+                }
+            }
+            None: {}
+        }
+    }
+    true
+}

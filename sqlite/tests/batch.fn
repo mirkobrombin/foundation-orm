@@ -1,0 +1,50 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+test "SQLite batches mixed columns in order and rolls back earlier runs on failure" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT DEFAULT 'default')") else failure {
+        panic("cannot create items")
+    }
+    provider.Begin() else failure { panic("cannot begin caller transaction") }
+    provider.Schema("INSERT INTO items (id) VALUES (9)") else failure { panic("cannot seed existing row") }
+
+    var failed = collections.NewList<orm.Row>()
+    failed.PushFront(batchItem(9, "duplicate"))
+    failed.PushFront(batchItem(1, ""))
+    expect(match provider.InsertBatch("items", $failed) {
+        Ok: false
+        Err(error): true
+    })
+    const rolledBack = provider.Find("items", orm.Value { Kind = .Integer Integer = 1 }) else failure {
+        panic("cannot check first run")
+    }
+    expect(match rolledBack { None: true Some(row): false })
+
+    var rows = collections.NewList<orm.Row>()
+    rows.PushFront(batchItem(2, "specified"))
+    rows.PushFront(batchItem(1, ""))
+    provider.InsertBatch("items", $rows) else failure { panic("cannot insert mixed column batch") }
+    provider.Commit() else failure { panic("cannot commit caller transaction") }
+    var all = orm.All()
+    const inserted = provider.Execute("items", &all, orm.Page {}) else failure { panic("cannot count items") }
+    expect(inserted.Len() == 3)
+    const found = provider.Find("items", orm.Value { Kind = .Integer Integer = 1 }) else failure {
+        panic("cannot fetch default")
+    }
+    var record = match found { Some(row): row None: { panic("defaulted row missing") } }
+    expect(match record.Get("label") { Some(value): value.Text == "default" None: false })
+    provider.InsertBatch("items", collections.NewList<orm.Row>()) else failure { panic("empty batch failed") }
+}
+
+fn batchItem(id i64, $name String) orm.Row {
+    var row = orm.NewRow()
+    row.Set("id", orm.Value { Kind = .Integer Integer = id })
+    if name != "" {
+        row.Set("label", orm.Value { Kind = .Text Text = name })
+    }
+    row
+}
