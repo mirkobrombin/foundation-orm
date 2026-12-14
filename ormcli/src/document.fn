@@ -1,0 +1,64 @@
+package ormcli
+
+import orm
+import std.env
+import std.fs
+import std.io
+import std.path
+import std.text
+
+fn documentMigrations(args [String]) i32 {
+    const configured = env.Get("WORMHOLE_NOSQL_DIR") else {
+        return reportError("Could not read WORMHOLE_NOSQL_DIR.\n")
+    }
+    const directory = match configured {
+        Some(value): if value == "" { "nosql-migrations" } else { value }
+        None: "nosql-migrations"
+    }
+    if len(args) == 3 && args[1] == "add" {
+        return addDocumentMigration(directory, args[2])
+    }
+    if len(args) == 2 && args[1] == "list" {
+        return listDocumentMigrations(directory)
+    }
+    if len(args) == 2 && args[1] == "apply" {
+        return reportError("Document migrations require a provider-specific executor. Use orm.ApplyDocumentMigrations with your provider.\n")
+    }
+    reportError("Usage: orm nosql-migrations add <name> | list | apply\n")
+}
+
+fn addDocumentMigration(directory String, name String) i32 {
+    const script = orm.GenerateDocumentMigration(text.Copy(name)) else { return reportError("Invalid document migration name.\n") }
+    const file = path.Join(directory, text.Copy(script.Id) + ".nosql.json")
+    fs.CreateDirectory(directory) else { return reportError("Could not create document migration directory.\n") }
+    const exists = fs.Exists(file) else { return reportError("Could not inspect document migration path.\n") }
+    if exists return reportError("Document migration already exists at " + text.Copy(file) + ".\n")
+    orm.WriteDocumentMigration(file, $script, 16777216) else { return reportError("Could not write document migration.\n") }
+    io.WriteStdoutText("Created NoSQL migration: " + text.Copy(file) + "\n") else { return 1 }
+    0
+}
+
+fn listDocumentMigrations(directory String) i32 {
+    const scripts = orm.ReadDocumentMigrations(directory, 16777216) else {
+        return reportError("Could not load document migration files.\n")
+    }
+    if scripts.IsEmpty() {
+        io.WriteStdoutText("No NoSQL migration scripts found.\n") else { return 1 }
+        return 0
+    }
+    var pending = scripts
+    var history = orm.DocumentFileHistory { Path = path.Join(directory, ".history.json") Limit = 16777216 }
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(script): {
+                const applied = history.AppliedDocumentMigration(script.Id) else {
+                    return reportError("Could not read document migration history.\n")
+                }
+                const status = if applied { "applied" } else { "pending" }
+                io.WriteStdoutText("  [" + status + "] " + text.Copy(script.Id) + "\n") else { return 1 }
+            }
+            None: {}
+        }
+    }
+    0
+}

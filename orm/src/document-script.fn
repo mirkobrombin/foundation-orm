@@ -9,6 +9,7 @@ import std.text
 
 enum DocumentScriptError {
     Read(fs.HostError)
+    Directory(fs.Error)
     Write(fs.HostError)
     Parse(json.Error)
     Encode(json.WriteError)

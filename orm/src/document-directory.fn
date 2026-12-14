@@ -1,0 +1,103 @@
+package orm
+
+import std.collections
+import std.fs
+import std.path
+import std.text
+import std.time
+
+fn ReadDocumentMigrations(directory String, limit u64) Result<own collections.List<DocumentMigration>, DocumentScriptError> {
+    const exists = fs.Exists(directory) else failure { return .Err(.Read(failure)) }
+    if !exists return .Ok(collections.NewList<DocumentMigration>())
+    const opened = fs.OpenDir(directory) else failure { return .Err(.Directory(failure)) }
+    var entries = opened
+    var files = collections.NewList<String>()
+    while true {
+        const next = entries.Next() else failure { return .Err(.Directory(failure)) }
+        const name = match next { Some(value): value None: { break } }
+        if !text.EndsWith(name, ".nosql.json") continue
+        const filename = path.Join(directory, name)
+        const folder = fs.IsDirectory(filename) else failure { return .Err(.Directory(failure)) }
+        if !folder { files.PushFront($filename) }
+    }
+
+    var names = collections.Sort<String>($files, text.Compare)
+    var scripts = collections.NewList<DocumentMigration>()
+    while !names.IsEmpty() {
+        match names.PopFront() {
+            Some(filename): {
+                const script = ReadDocumentMigration(filename, limit) else failure { return .Err(failure) }
+                scripts.PushFront($script)
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($scripts))
+}
+
+fn GenerateDocumentMigration($name String) Result<DocumentMigration, DocumentScriptError> {
+    const slug = documentMigrationSlug(name) else failure { return .Err(failure) }
+    const created = time.Now().FormatUtc() else { return .Err(.InvalidScript) }
+    const stamp = compactDocumentTimestamp(created) else failure { return .Err(failure) }
+    var steps = collections.NewList<DocumentStep>()
+    steps.PushFront(DocumentStep {
+        Kind = .BackfillField Collection = "users" Field = "status" Value = .Text("active")
+        Fields = collections.NewList<String>() IndexKeys = collections.NewList<DocumentIndexKey>()
+    })
+    .Ok(DocumentMigration { Id = stamp + "_" + slug Name = name CreatedAt = created Steps = steps })
+}
+
+fn compactDocumentTimestamp(stamp String) Result<String, DocumentScriptError> {
+    if text.ByteLen(stamp) < 19 return .Err(.InvalidScript)
+    var output = text.NewBuilder()
+    var position u64 = 0
+    while position < 19 {
+        const byte = text.ByteAt(stamp, position) else { return .Err(.InvalidScript) }
+        if byte >= 48 && byte <= 57 {
+            const wrote = output.WriteCodePoint(byte) else { return .Err(.InvalidScript) }
+        }
+        position += 1
+    }
+    const result = output.Finish() else { return .Err(.InvalidScript) }
+    if text.ByteLen(result) != 14 return .Err(.InvalidScript)
+    .Ok($result)
+}
+
+fn documentMigrationSlug(name String) Result<String, DocumentScriptError> {
+    if name == "" return .Err(.InvalidScript)
+    var output = text.NewBuilder()
+    var previous u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(name)
+    while index < length {
+        const byte = text.ByteAt(name, index) else { return .Err(.InvalidScript) }
+        var width u64 = 1
+        if byte < 32 || byte == 47 || byte == 58 || byte == 92 || byte == 127 return .Err(.InvalidScript)
+        if byte == 32 || byte == 45 {
+            const wrote = output.Write("_") else { return .Err(.InvalidScript) }
+        } else {
+            if byte >= 65 && byte <= 90 {
+                const nextLower = match text.ByteAt(name, index + 1) {
+                    Ok(next): documentLowerAscii(next)
+                    Err(error): false
+                }
+                if index > 0 && (documentLowerAscii(previous) || nextLower) {
+                    const wrote = output.Write("_") else { return .Err(.InvalidScript) }
+                }
+                const wrote = output.WriteCodePoint(byte + 32) else { return .Err(.InvalidScript) }
+            } else {
+                if byte >= 192 { width = if byte < 224 { 2 } else { if byte < 240 { 3 } else { 4 } } }
+                const original = text.Slice(name, index, index + width) else { return .Err(.InvalidScript) }
+                const wrote = output.Write(original) else { return .Err(.InvalidScript) }
+            }
+        }
+        previous = byte
+        index += width
+    }
+    const result = output.Finish() else { return .Err(.InvalidScript) }
+    .Ok($result)
+}
+
+fn documentLowerAscii(value u64) bool {
+    value >= 97 && value <= 122
+}
