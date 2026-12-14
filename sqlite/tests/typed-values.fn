@@ -1,0 +1,48 @@
+package orm.sqlite
+
+import orm
+import std.bytes
+
+test "SQLite binds typed binary comparisons and numeric membership" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE samples (id INTEGER PRIMARY KEY, score REAL, payload BLOB)") else failure {
+        panic("cannot create samples")
+    }
+    provider.Schema("INSERT INTO samples VALUES (1, -1.25, X'00FF'), (2, 2.5, X''), (3, 5, NULL)") else failure {
+        panic("cannot seed samples")
+    }
+
+    const original = bytes.DecodeBase64("AP8=") else failure { panic("cannot decode binary fixture") }
+    const equal = orm.BinaryCondition(orm.Eq(orm.Field<mappedItem, own bytes.Bytes> {
+        Column = "payload"
+    }, $original)) else failure { panic("cannot build binary comparison") }
+    var exact = orm.Where($equal)
+    const found = provider.Execute("samples", &exact, orm.Page {}) else failure {
+        panic("cannot read by binary equality")
+    }
+    var selected = found
+    expect(match selected.PopFront() { Some(row): sampleId($row) == 1 None: false })
+    expect(selected.IsEmpty())
+
+    const choices = [bytes.FromText("different"), bytes.FromText("")]
+    const possible = orm.Binaries(orm.Field<mappedItem, own bytes.Bytes> { Column = "payload" }, choices) else failure {
+        panic("cannot build binary membership")
+    }
+    const measurements [2]f64 = [-1.25, 2.5]
+    var filter = orm.And(
+        orm.In($possible),
+        orm.In(orm.Floats(orm.Field<mappedItem, f64> { Column = "score" }, measurements))
+    )
+    const results = provider.Execute("samples", &filter, orm.Page {}) else failure {
+        panic("cannot read by binary and numeric membership")
+    }
+    var members = results
+    expect(match members.PopFront() { Some(row): sampleId($row) == 2 None: false })
+    expect(members.IsEmpty())
+}
+
+fn sampleId($row orm.Row) i64 {
+    var data = row
+    match data.Get("id") { Some(value): value.Integer None: -1 }
+}

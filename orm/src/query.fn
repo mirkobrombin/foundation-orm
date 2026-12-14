@@ -1,5 +1,6 @@
 package orm
 
+import std.bytes
 import std.collections
 import std.text
 
@@ -157,6 +158,14 @@ fn BooleanCondition<T>($predicate Predicate<T, bool>) Condition {
     Condition { Column = Column Table = Table Operator = Operator Value = Value { Kind = .Boolean Boolean = literal } }
 }
 
+// Converts a predicate on a binary field to a bound binary comparison.
+fn BinaryCondition<T>($predicate Predicate<T, own bytes.Bytes>) Result<Condition, bytes.Error> {
+    const Predicate { Field Operator Value as literal } = predicate
+    const Field { Column Table } = Field
+    const value = BinaryValue(literal) else failure { return .Err(failure) }
+    .Ok(Condition { Column = Column Table = Table Operator = Operator Value = value })
+}
+
 fn compareValues(left Value, right Value) Option<i32> {
     match left.Kind {
         Integer: match right.Kind {
@@ -268,6 +277,31 @@ fn Booleans<T>($field Field<T, bool>, values [bool]) Membership {
         candidates.PushFront(Value { Kind = .Boolean Boolean = values[index] })
     }
     Membership { Column = Column Table = Table Values = candidates }
+}
+
+// Builds a membership predicate for a floating-point column.
+fn Floats<T>($field Field<T, f64>, values [f64]) Membership {
+    const Field { Column Table } = field
+    var candidates = collections.NewList<Value>()
+    var index = len(values)
+    while index > 0 {
+        index -= 1
+        candidates.PushFront(Value { Kind = .Float Float = values[index] })
+    }
+    Membership { Column = Column Table = Table Values = candidates }
+}
+
+// Builds a membership predicate whose arguments are bound as binary values.
+fn Binaries<T>($field Field<T, own bytes.Bytes>, values [own bytes.Bytes]) Result<Membership, bytes.Error> {
+    const Field { Column Table } = field
+    var candidates = collections.NewList<Value>()
+    var index = len(values)
+    while index > 0 {
+        index -= 1
+        const value = BinaryValue(values[index]) else failure { return .Err(failure) }
+        candidates.PushFront($value)
+    }
+    .Ok(Membership { Column = Column Table = Table Values = candidates })
 }
 
 fn In($set Membership) own Filter {
