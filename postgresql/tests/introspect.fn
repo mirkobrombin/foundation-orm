@@ -51,8 +51,8 @@ test "PostgreSQL introspection reads only active-schema base tables and key posi
     })
     var expected = collections.NewList<orm.SchemaTable>()
     var model = collections.NewList<orm.ColumnDef>()
-    model.PushFront(orm.ColumnDef { Name = "id" Type = .Integer })
-    model.PushFront(orm.ColumnDef { Name = "tenant" Type = .Integer })
+    model.PushFront(orm.ColumnDef { Name = "id" Type = .Integer SqlType = "BIGINT" })
+    model.PushFront(orm.ColumnDef { Name = "tenant" Type = .Integer SqlType = "BIGINT" })
     model.PushFront(orm.ColumnDef { Name = "label" Type = .Text Nullable = true })
     expected.PushFront(orm.DescribeSnapshot(.PostgreSQL, orm.Snapshot { Table = "items" Columns = model }))
     const actual = provider.DescribeSchema() else { panic("cannot describe schema") }
