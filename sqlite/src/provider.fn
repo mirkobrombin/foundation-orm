@@ -214,6 +214,11 @@ fn bindParameters(
                     Integer: statement.BindInteger(index, value.Integer)
                     Text: statement.BindText(index, value.Text)
                     Boolean: statement.BindInteger(index, if value.Boolean { 1 } else { 0 })
+                    Float: statement.BindReal(index, value.Float)
+                    Binary: {
+                        const data = value.Binary() else failure { return .Err(.UnsupportedValue) }
+                        statement.BindBlob(index, data)
+                    }
                 }
                 match bound {
                     Ok: {}
@@ -244,6 +249,23 @@ fn readValue(statement Statement, index i32, asBoolean bool) Result<orm.Value, o
         const content = statement.Text(index) else failure { return .Err(storeError(failure)) }
         return match content {
             Some(value): .Ok(orm.Value { Kind = .Text Text = value })
+            None: .Ok(orm.Value { Kind = .Null })
+        }
+    }
+    if kind == 2 {
+        const number = statement.Real(index) else failure { return .Err(storeError(failure)) }
+        return match number {
+            Some(value): .Ok(orm.Value { Kind = .Float Float = value })
+            None: .Ok(orm.Value { Kind = .Null })
+        }
+    }
+    if kind == 4 {
+        const blob = statement.Blob(index) else failure { return .Err(storeError(failure)) }
+        return match blob {
+            Some(data): {
+                const value = orm.BinaryValue(data) else failure { return .Err(.UnsupportedValue) }
+                .Ok($value)
+            }
             None: .Ok(orm.Value { Kind = .Null })
         }
     }

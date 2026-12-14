@@ -143,6 +143,12 @@ fn TextCondition<T>($predicate Predicate<T, String>) Condition {
     Condition { Column = Column Operator = Operator Value = Value { Kind = .Text Text = literal } }
 }
 
+fn FloatCondition<T>($predicate Predicate<T, f64>) Condition {
+    const Predicate { Field Operator Value as literal } = predicate
+    const Field { Column } = Field
+    Condition { Column = Column Operator = Operator Value = Value { Kind = .Float Float = literal } }
+}
+
 fn BooleanCondition<T>($predicate Predicate<T, bool>) Condition {
     const Predicate { Field Operator Value as literal } = predicate
     const Field { Column } = Field
@@ -156,6 +162,15 @@ fn compareValues(left Value, right Value) Option<i32> {
                 if left.Integer < right.Integer return .Some(-1)
                 if left.Integer > right.Integer return .Some(1)
                 .Some(0)
+            }
+            _: .None
+        }
+        Float: match right.Kind {
+            Float: {
+                if left.Float < right.Float return .Some(-1)
+                if left.Float > right.Float return .Some(1)
+                if left.Float == right.Float return .Some(0)
+                .None
             }
             _: .None
         }

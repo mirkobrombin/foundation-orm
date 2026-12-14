@@ -1,5 +1,6 @@
 package orm
 
+import std.bytes
 import std.collections
 import std.text
 
@@ -8,6 +9,8 @@ enum ValueKind {
     Integer
     Text
     Boolean
+    Float
+    Binary
 }
 
 struct Value {
@@ -15,6 +18,7 @@ struct Value {
     Integer i64 = 0
     Text String = ""
     Boolean bool = false
+    Float f64 = 0.0
 
     fn Copy(self) Value {
         Value {
@@ -22,6 +26,7 @@ struct Value {
             Integer = self.Integer
             Text = text.Copy(self.Text)
             Boolean = self.Boolean
+            Float = self.Float
         }
     }
 
@@ -31,7 +36,21 @@ struct Value {
             Integer: match other.Kind { Integer: self.Integer == other.Integer _: false }
             Text: match other.Kind { Text: self.Text == other.Text _: false }
             Boolean: match other.Kind { Boolean: self.Boolean == other.Boolean _: false }
+            Float: match other.Kind { Float: self.Float == other.Float _: false }
+            Binary: match other.Kind { Binary: self.Text == other.Text _: false }
         }
+    }
+}
+
+// Owns binary contents in the portable row value representation.
+fn BinaryValue(data bytes.Bytes) Result<Value, bytes.Error> {
+    const encoded = bytes.EncodeBase64(data) else failure { return .Err(failure) }
+    .Ok(Value { Kind = .Binary Text = encoded })
+}
+
+methods Value {
+    fn Binary(self) Result<own bytes.Bytes, bytes.Error> {
+        bytes.DecodeBase64(self.Text)
     }
 }
 

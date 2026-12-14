@@ -36,3 +36,9 @@ extern c fn columnName(statement *void, column i32) *const u8 as sqlite3_column_
 extern c fn cLength(value *const u8) usize as strlen
 extern c fn lastRowId(db *void) i64 as sqlite3_last_insert_rowid
 extern c fn changeCount(db *void) i64 as sqlite3_changes64
+extern c fn bindReal(statement *void, index i32, value f64) i32 as sqlite3_bind_double
+extern c fn bindBlob(
+    statement *void, index i32, data *const u8, size u64, destroy extern c fn(*u8) void
+) i32 as sqlite3_bind_blob64
+extern c fn columnReal(statement *void, column i32) f64 as sqlite3_column_double
+extern c fn columnBlob(statement *void, column i32) *const u8 as sqlite3_column_blob

@@ -246,3 +246,50 @@ methods Statement {
         }
     }
 }
+
+methods Statement {
+    fn BindReal(&self, index i32, value f64) Result<void, Error> {
+        // SAFETY: SQLite bounds-checks the parameter index and copies the number.
+        unsafe {
+            return status(bindReal(self.handle, index, value))
+        }
+    }
+
+    fn BindBlob(&self, index i32, value bytes.Bytes) Result<void, Error> {
+        const length = value.Len() else failure { return .Err(.InvalidText) }
+        // SAFETY: allocate at least one byte to distinguish an empty blob from SQL NULL.
+        unsafe {
+            const data = allocate(usize.From(length + 1))
+            if isNull(data) return .Err(.Allocation)
+            value.CopyToRaw(data, length + 1) else failure {
+                release(data)
+                return .Err(.InvalidText)
+            }
+            return status(bindBlob(self.handle, index, data, length, release))
+        }
+    }
+
+    fn Real(self, column i32) Result<Option<f64>, Error> {
+        self.checkColumn(column) else failure { return .Err(failure) }
+        // SAFETY: the current row and column index were checked above.
+        unsafe {
+            if columnType(self.handle, column) == 5 return .Ok(.None)
+            return .Ok(.Some(columnReal(self.handle, column)))
+        }
+    }
+
+    fn Blob(self, column i32) Result<Option<own bytes.Bytes>, Error> {
+        self.checkColumn(column) else failure { return .Err(failure) }
+        // SAFETY: SQLite owns the native row through the call and until it is stepped.
+        unsafe {
+            if columnType(self.handle, column) == 5 return .Ok(.None)
+            const pointer = columnBlob(self.handle, column)
+            const length = columnBytes(self.handle, column)
+            if length == 0 return .Ok(.Some(bytes.FromText("")))
+            if isNull(pointer) return .Err(.Allocation)
+            const size = u64.From(length) else failure { return .Err(.InvalidText) }
+            const data = bytes.CopyFromRaw(pointer, size) else failure { return .Err(.InvalidText) }
+            return .Ok(.Some($data))
+        }
+    }
+}

@@ -1,6 +1,7 @@
 package orm.sqlite
 
 import orm
+import std.bytes
 
 struct Person {}
 
@@ -54,4 +55,37 @@ test "SQLite provider saves and queries tracked rows through orm contracts" {
     orm.Save(&provider, "users", columns, &entries) else failure { panic("cannot delete row") }
     const removed = provider.Find("users", key(1)) else failure { panic("cannot check deletion") }
     expect(match removed { Some(row): false None: true })
+}
+
+test "SQLite preserves binary octets, finite floats and empty blobs as distinct values" {
+    const connection = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = connection
+    provider.Schema("CREATE TABLE payloads (id INTEGER PRIMARY KEY, score REAL, data BLOB)") else failure {
+        panic("cannot create table")
+    }
+    const original = bytes.DecodeBase64("AP8=") else failure { panic("invalid binary fixture") }
+    const binary = orm.BinaryValue(original) else failure { panic("cannot encode binary value") }
+    var row = orm.NewRow()
+    row.Set("data", $binary)
+    row.Set("score", orm.Value { Kind = .Float Float = 12.5 })
+    provider.Insert("payloads", key(1), $row) else failure { panic("cannot insert payload") }
+    const result = provider.Find("payloads", key(1)) else failure { panic("cannot find payload") }
+    const found = match result { Some(record): record None: { panic("missing payload") } }
+    var loaded = found
+    expect(match loaded.Get("score") { Some(value): value.Float == 12.5 None: false })
+    const binaryRead = match loaded.Get("data") { Some(value): value None: { panic("missing binary") } }
+    const decoded = binaryRead.Binary() else failure { panic("cannot decode payload") }
+    expect(bytes.ConstantTimeEqual(original, decoded))
+
+    const empty = orm.BinaryValue(bytes.FromText("")) else failure { panic("cannot encode empty blob") }
+    var changes = orm.NewRow()
+    changes.Set("data", $empty)
+    provider.Update("payloads", key(1), $changes) else failure { panic("cannot patch blob") }
+    const updated = provider.Find("payloads", key(1)) else failure { panic("cannot reload payload") }
+    const stored = match updated { Some(record): record None: { panic("missing updated payload") } }
+    var next = stored
+    expect(match next.Get("data") {
+        Some(value): match value.Kind { Binary: value.Text == "" _: false }
+        None: false
+    })
 }
