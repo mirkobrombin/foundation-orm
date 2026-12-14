@@ -137,7 +137,9 @@ methods sqlFilterCompiler {
     fn writeSelect(&self, $query SelectQuery, outer bool) String {
         const SelectQuery { Table Distinct Page columns joins groups sorts sets where having } = query
         const hasOrder = !sorts.IsEmpty()
-        const selected = self.sqlProjection(inSqlOrder($columns))
+        const source = SqlIdentifier(self.dialect, Table)
+        const base = if joins.IsEmpty() { "" } else { text.Copy(source) }
+        const selected = self.sqlProjection(inSqlOrder($columns), base)
         const groupColumns = sqlGroups(self.dialect, inSqlOrder($groups))
         const grouped = if groupColumns == "" { "" } else { " GROUP BY " + text.Copy(groupColumns) }
         const projection = if selected.HasAggregate && !selected.HasPlain && groupColumns != "" {
@@ -148,7 +150,6 @@ methods sqlFilterCompiler {
         const pageForPrefix = if outer { Page } else { Page {} }
         const distinctRows = Distinct && !selected.HasAggregate
         const prefix = selectPrefix(self.dialect, distinctRows, pageForPrefix)
-        const source = SqlIdentifier(self.dialect, Table)
         const joined = self.writeJoins(inSqlOrder($joins))
         const filtered = self.writeClause(" WHERE ", $where)
         const filteredGroup = self.writeClause(" HAVING ", $having)
@@ -236,9 +237,12 @@ struct projectionSql {
 }
 
 methods sqlFilterCompiler {
-    fn sqlProjection(&self, $columns own collections.List<Selection>) projectionSql {
+    fn sqlProjection(&self, $columns own collections.List<Selection>, base String) projectionSql {
         var remaining = columns
-        if remaining.IsEmpty() return projectionSql { Text = "*" HasAggregate = false HasPlain = false }
+        if remaining.IsEmpty() {
+            const wildcard = if base == "" { "*" } else { text.Copy(base) + ".*" }
+            return projectionSql { Text = wildcard HasAggregate = false HasPlain = false }
+        }
         var rendered = ""
         var plain = false
         var aggregate = false
@@ -253,15 +257,16 @@ methods sqlFilterCompiler {
                             expressionSelected = true
                             self.expression($expression)
                         }
-                        None: {
-                            match Function {
-                                Column: { plain = true }
-                                _: {
-                                    aggregate = true
-                                    self.checkAggregate(Function, Field, Alias, &aliases)
-                                }
+                        None: match Function {
+                            Column: {
+                                plain = true
+                                projectionColumn(self.dialect, base, Field)
                             }
-                            aggregateSql(self.dialect, Function, Field)
+                            _: {
+                                aggregate = true
+                                self.checkAggregate(Function, Field, Alias, &aliases)
+                                aggregateSql(self.dialect, Function, Field)
+                            }
                         }
                     }
                     const separator = if rendered == "" { "" } else { ", " }
@@ -292,6 +297,13 @@ methods sqlFilterCompiler {
             None: aliases.Set(text.Copy(alias), Value { Kind = .Null })
         }
     }
+}
+
+fn projectionColumn(dialect SqlDialect, base String, field ColumnRef) String {
+    const qualifier = if field.Table == "" { text.Copy(base) } else { SqlIdentifier(dialect, field.Table) }
+    const name = if field.Column == "*" { "*" } else { SqlIdentifier(dialect, field.Column) }
+    if qualifier == "" return name
+    qualifier + "." + name
 }
 
 fn aggregateSql(dialect SqlDialect, function Aggregate, column ColumnRef) String {

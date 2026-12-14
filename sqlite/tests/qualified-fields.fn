@@ -44,3 +44,46 @@ test "SQLite qualifies typed predicates when joined tables share a column name" 
     expect(match selected.PopFront() { Some(item): item.Id == 1 None: false })
     expect(selected.IsEmpty())
 }
+
+test "SQLite joined queries project source columns unless the selection qualifies another table" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, team_id INTEGER)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("CREATE TABLE teams (id INTEGER PRIMARY KEY, label TEXT)") else failure {
+        panic("cannot create teams")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 2)") else failure { panic("cannot seed items") }
+    provider.Schema("INSERT INTO teams VALUES (2, 'team')") else failure { panic("cannot seed teams") }
+
+    var implicit = orm.SelectFrom("items")
+    implicit.Join(joinedTeam())
+    const all = provider.Select($implicit) else failure { panic("cannot project source table") }
+    var found = all
+    expect(match found.PopFront() {
+        Some(row): row.Len() == 2 && sampleId($row) == 1
+        None: false
+    })
+
+    var selected = orm.SelectFrom("items")
+    selected.Join(joinedTeam())
+    selected.Select(orm.Selection { Field = orm.ColumnRef { Column = "id" } })
+    selected.Select(orm.Selection { Field = orm.ColumnRef { Table = "teams" Column = "label" } })
+    const explicit = provider.Select($selected) else failure { panic("cannot project joined columns") }
+    var rows = explicit
+    expect(match rows.PopFront() {
+        Some(row): row.Len() == 2 && sampleId($row) == 1
+        None: false
+    })
+}
+
+fn joinedTeam() orm.Join {
+    orm.Join {
+        Table = "teams" Kind = .Inner
+        On = orm.CompareColumns(
+            orm.ColumnRef { Table = "items" Column = "team_id" }, .Equal,
+            orm.ColumnRef { Table = "teams" Column = "id" }
+        )
+    }
+}
