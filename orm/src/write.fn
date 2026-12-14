@@ -7,6 +7,7 @@ enum WriteError {
     EmptyUpdate
     EmptyBatch
     ColumnMismatch
+    InvalidQuery(QueryError)
 }
 
 // Inserts exactly the supplied columns. Generated or defaulted fields can be omitted by the caller.
@@ -43,13 +44,22 @@ fn CompileUpdate(
         }
     }
     const predicate = compiler.compile($filter)
-    .Ok(compiler.finish("UPDATE " + SqlIdentifier(dialect, table) + " SET " + assignments + " WHERE " + predicate))
+    const statement = "UPDATE " + SqlIdentifier(dialect, table) + " SET " + assignments + " WHERE " + predicate
+    const compiled = compiler.finishChecked($statement) else failure { return .Err(.InvalidQuery(failure)) }
+    .Ok($compiled)
 }
 
 fn CompileDelete(dialect SqlDialect, table String, $filter own Filter) SqlFragment {
     var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
     const predicate = compiler.compile($filter)
     compiler.finish("DELETE FROM " + SqlIdentifier(dialect, table) + " WHERE " + predicate)
+}
+
+// Compiles a bulk DELETE after checking the predicate's query shape.
+fn CompileDeleteChecked(dialect SqlDialect, table String, $filter own Filter) Result<SqlFragment, QueryError> {
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const predicate = compiler.compile($filter)
+    compiler.finishChecked("DELETE FROM " + SqlIdentifier(dialect, table) + " WHERE " + predicate)
 }
 
 // All batch rows must contain the same columns. Order in their row maps need not match.

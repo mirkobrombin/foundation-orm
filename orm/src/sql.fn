@@ -61,12 +61,27 @@ fn CompileFilter(dialect SqlDialect, $filter own Filter) SqlFragment {
     compiler.finish($sql)
 }
 
+// Compiles a filter after checking the shape of its nested queries.
+fn CompileFilterChecked(dialect SqlDialect, $filter own Filter) Result<SqlFragment, QueryError> {
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const sql = compiler.compile($filter)
+    compiler.finishChecked($sql)
+}
+
 struct sqlFilterCompiler {
     dialect SqlDialect
     reversed own collections.List<Value>
     position u64 = 0
     unsupportedVector bool = false
     shapeError Option<QueryError> = .None
+
+    fn finishChecked(&self, $sql String) Result<SqlFragment, QueryError> {
+        if self.unsupportedVector return .Err(.VectorUnsupported)
+        match self.shapeError {
+            Some(error): .Err(error)
+            None: .Ok(self.finish($sql))
+        }
+    }
 
     fn finish(&self, $sql String) SqlFragment {
         var parameters = collections.NewList<Value>()
@@ -125,7 +140,14 @@ struct sqlFilterCompiler {
         const projection = match Kind {
             Exists: "1"
             NotExists: "1"
-            _: if Projection.Column == "" { "1" } else { columnSql(self.dialect, Projection) }
+            _: {
+                if Projection.Column == "" {
+                    self.shapeError = .Some(.SubqueryProjectionRequired)
+                    "1"
+                } else {
+                    columnSql(self.dialect, Projection)
+                }
+            }
         }
         const table = SqlIdentifier(self.dialect, Table)
         const filter = self.compile($Where)

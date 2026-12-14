@@ -8,13 +8,19 @@ methods Provider {
         &self, table String, $changes orm.Row, $filter own orm.Filter
     ) Result<i64, orm.StoreError> {
         const compiled = orm.CompileUpdate(.SQLite, table, $changes, $filter) else failure {
-            return .Err(.InvalidStatement)
+            return match failure {
+                InvalidQuery(error): .Err(.UnsupportedQuery)
+                _: .Err(.InvalidStatement)
+            }
         }
         self.runBulk($compiled)
     }
 
     fn DeleteWhere(&self, table String, $filter own orm.Filter) Result<i64, orm.StoreError> {
-        self.runBulk(orm.CompileDelete(.SQLite, table, $filter))
+        const compiled = orm.CompileDeleteChecked(.SQLite, table, $filter) else failure {
+            return .Err(.UnsupportedQuery)
+        }
+        self.runBulk($compiled)
     }
 
     fn UpdateVersioned(

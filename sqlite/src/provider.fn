@@ -27,7 +27,10 @@ struct Provider implements orm.Provider, orm.MigrationStore, orm.BulkWriter, orm
     fn Execute(
         &self, table String, &filter orm.Filter, page orm.Page
     ) Result<own collections.List<orm.Row>, orm.StoreError> {
-        const orm.SqlFragment { Text Parameters } = orm.CompileFilter(.SQLite, filter.Copy())
+        const compiled = orm.CompileFilterChecked(.SQLite, filter.Copy()) else failure {
+            return .Err(.UnsupportedQuery)
+        }
+        const orm.SqlFragment { Text Parameters } = compiled
         const sql = "SELECT * FROM " + orm.SqlIdentifier(.SQLite, table) + " WHERE " + Text + paging(page)
         self.read(table, sql, $Parameters)
     }

@@ -124,16 +124,13 @@ enum QueryError {
     AggregateFieldRequired
     DuplicateAggregateAlias
     MixedAggregateProjection
+    SubqueryProjectionRequired
 }
 
 fn CompileSelectChecked(dialect SqlDialect, $query SelectQuery) Result<SqlFragment, QueryError> {
     var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
     const sql = compiler.writeSelect($query, true)
-    if compiler.unsupportedVector return .Err(.VectorUnsupported)
-    match compiler.shapeError {
-        Some(error): .Err(error)
-        None: .Ok(compiler.finish($sql))
-    }
+    compiler.finishChecked($sql)
 }
 
 methods sqlFilterCompiler {
