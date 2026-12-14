@@ -1,0 +1,31 @@
+package orm
+
+import std.text
+
+// Builds the partial update by comparing an entity with its loaded snapshot.
+fn ChangedFields(&snapshot Row, &entity Row, columns [ColumnDef]) Row {
+    var changes = NewRow()
+    var index usize = 0
+    while index < len(columns) {
+        const name = text.Copy(columns[index].Name)
+        if !columns[index].Computed {
+            match entity.Get(name) {
+                Some(value): {
+                    if differs(snapshot.Get(name), value) {
+                        changes.Set($name, $value)
+                    }
+                }
+                None: {}
+            }
+        }
+        index += 1
+    }
+    changes
+}
+
+fn differs($previous Option<Value>, current Value) bool {
+    match previous {
+        Some(value): !value.Equals(current)
+        None: true
+    }
+}

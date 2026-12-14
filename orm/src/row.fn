@@ -1,0 +1,141 @@
+package orm
+
+import std.collections
+import std.text
+
+enum ValueKind {
+    Null
+    Integer
+    Text
+    Boolean
+}
+
+struct Value {
+    Kind ValueKind
+    Integer i64 = 0
+    Text String = ""
+    Boolean bool = false
+
+    fn Copy(self) Value {
+        Value {
+            Kind = self.Kind
+            Integer = self.Integer
+            Text = text.Copy(self.Text)
+            Boolean = self.Boolean
+        }
+    }
+
+    fn Equals(self, other Value) bool {
+        match self.Kind {
+            Null: match other.Kind { Null: true _: false }
+            Integer: match other.Kind { Integer: self.Integer == other.Integer _: false }
+            Text: match other.Kind { Text: self.Text == other.Text _: false }
+            Boolean: match other.Kind { Boolean: self.Boolean == other.Boolean _: false }
+        }
+    }
+}
+
+struct Cell {
+    Column String
+    Value Value
+
+    fn Copy(self) Cell {
+        Cell { Column = text.Copy(self.Column) Value = self.Value.Copy() }
+    }
+}
+
+struct Row {
+    cells own collections.List<Cell>
+
+    fn Set(&self, $column String, $value Value) void {
+        var kept = collections.NewList<Cell>()
+        while !self.cells.IsEmpty() {
+            match self.cells.PopFront() {
+                Some(cell): {
+                    if cell.Column == column {
+                        discard cell
+                    } else {
+                        kept.PushFront($cell)
+                    }
+                }
+                None: {}
+            }
+        }
+        self.cells.PushFront(Cell { Column = column Value = value })
+        self.restore(&kept)
+    }
+
+    fn Get(&self, column String) Option<Value> {
+        var kept = collections.NewList<Cell>()
+        var found Option<Value> = .None
+        while !self.cells.IsEmpty() {
+            match self.cells.PopFront() {
+                Some(cell): {
+                    const selected = cell.Column == column
+                    if selected {
+                        found = .Some(cell.Value.Copy())
+                    }
+                    kept.PushFront($cell)
+                    if selected break
+                }
+                None: {}
+            }
+        }
+        self.restore(&kept)
+        found
+    }
+
+    fn Copy(&self) Row {
+        var clone = NewRow()
+        var kept = collections.NewList<Cell>()
+        while !self.cells.IsEmpty() {
+            match self.cells.PopFront() {
+                Some(cell): {
+                    clone.cells.PushFront(cell.Copy())
+                    kept.PushFront($cell)
+                }
+                None: {}
+            }
+        }
+        self.restore(&kept)
+        clone
+    }
+
+    fn restore(&self, &kept collections.List<Cell>) void {
+        while !kept.IsEmpty() {
+            match kept.PopFront() {
+                Some(cell): self.cells.PushFront($cell)
+                None: {}
+            }
+        }
+    }
+}
+
+fn NewRow() Row {
+    Row { cells = collections.NewList<Cell>() }
+}
+
+methods Row {
+    fn Apply(&self, $changes Row) void {
+        const Row { cells } = changes
+        var pending = cells
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(cell): {
+                    const Cell { Column Value } = cell
+                    self.Set($Column, $Value)
+                }
+                None: {}
+            }
+        }
+    }
+
+    fn IsEmpty(self) bool {
+        self.cells.IsEmpty()
+    }
+}
+
+fn TakeCells($row Row) own collections.List<Cell> {
+    const Row { cells } = row
+    cells
+}

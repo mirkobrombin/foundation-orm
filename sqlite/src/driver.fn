@@ -1,0 +1,248 @@
+package orm.sqlite
+
+import std.bytes
+import std.text
+
+enum Error {
+    Native(i32)
+    Allocation
+    InvalidText
+    EmptyStatement
+    MultipleStatements
+    InvalidColumn
+    NoRow
+}
+
+enum Step {
+    Row
+    Done
+}
+
+struct Connection {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: this connection owns the open SQLite handle.
+        unsafe {
+            discard closeDatabase(self.handle)
+        }
+    }
+
+    fn Prepare(&self, sql String) Result<own Statement, Error> {
+        const input = copyText(sql, true) else failure { return .Err(failure) }
+        var result i32 = 0
+        var trailing = false
+        // SAFETY: input is NUL-terminated and the output slots are writable. SQLite reads
+        // SAFETY: SQLite reads the input only during preparation. Its tail points into that allocation.
+        unsafe {
+            var handle = null<*void>()
+            var tail = null<*const u8>()
+            result = prepareStatement(self.handle, input, -1, addressOf(handle), addressOf(tail))
+            if result == 0 && !isNull(tail) {
+                trailing = hasTrailingSql(tail)
+            }
+            release(input)
+            if result != 0 return .Err(.Native(result))
+            if isNull(handle) return .Err(.EmptyStatement)
+            if trailing {
+                discard finishStatement(handle)
+                return .Err(.MultipleStatements)
+            }
+            return .Ok(own Statement { handle = handle })
+        }
+    }
+}
+
+struct Statement {
+    handle *void
+    hasRow bool = false
+
+    fn drop(&self) void {
+        // SAFETY: this statement owns the prepared SQLite handle.
+        unsafe {
+            discard finishStatement(self.handle)
+        }
+    }
+
+    fn BindInteger(&self, index i32, value i64) Result<void, Error> {
+        // SAFETY: SQLite bounds-checks the parameter index and copies the integer.
+        unsafe {
+            return status(bindInteger(self.handle, index, value))
+        }
+    }
+
+    fn BindNull(&self, index i32) Result<void, Error> {
+        // SAFETY: SQLite bounds-checks the parameter index.
+        unsafe {
+            return status(bindNull(self.handle, index))
+        }
+    }
+
+    fn BindText(&self, index i32, value String) Result<void, Error> {
+        const input = copyText(value, false) else failure { return .Err(failure) }
+        const length = text.ByteLen(value)
+        // SAFETY: the malloc allocation is transferred to SQLite. With a non-null
+        // SAFETY: With non-null input and byte count, SQLite calls release even when binding fails.
+        unsafe {
+            return status(bindText(self.handle, index, input, length, release, 1))
+        }
+    }
+
+    fn Step(&self) Result<Step, Error> {
+        var result i32 = 0
+        // SAFETY: the statement owns its SQLite handle for the duration of this call.
+        unsafe {
+            result = stepStatement(self.handle)
+        }
+        self.hasRow = result == 100
+        if result == 100 return .Ok(.Row)
+        if result == 101 return .Ok(.Done)
+        .Err(.Native(result))
+    }
+
+    fn Reset(&self) Result<void, Error> {
+        self.hasRow = false
+        // SAFETY: the statement owns its SQLite handle.
+        unsafe {
+            return status(resetStatement(self.handle))
+        }
+    }
+
+    fn Integer(self, column i32) Result<Option<i64>, Error> {
+        self.checkColumn(column) else failure { return .Err(failure) }
+        // SAFETY: the current row and column index were checked above.
+        unsafe {
+            if columnType(self.handle, column) == 5 return .Ok(.None)
+            return .Ok(.Some(columnInteger(self.handle, column)))
+        }
+    }
+
+    fn Text(self, column i32) Result<Option<String>, Error> {
+        self.checkColumn(column) else failure { return .Err(failure) }
+        // SAFETY: SQLite's UTF-8 bytes stay valid until the next statement operation.
+        // SAFETY: Copy the native bytes before returning or stepping.
+        unsafe {
+            if columnType(self.handle, column) == 5 return .Ok(.None)
+            const pointer = columnText(self.handle, column)
+            if isNull(pointer) return .Err(.Allocation)
+            const length = columnBytes(self.handle, column)
+            const size = u64.From(length) else failure { return .Err(.InvalidText) }
+            const data = bytes.CopyFromRaw(pointer, size) else failure { return .Err(.InvalidText) }
+            const value = data.Text() else failure { return .Err(.InvalidText) }
+            return .Ok(.Some($value))
+        }
+    }
+
+    fn checkColumn(self, column i32) Result<void, Error> {
+        if !self.hasRow return .Err(.NoRow)
+        // SAFETY: column count reads the live statement metadata.
+        unsafe {
+            if column < 0 || column >= columnCount(self.handle) return .Err(.InvalidColumn)
+        }
+        .Ok
+    }
+}
+
+fn Open(path String) Result<own Connection, Error> {
+    const input = copyText(path, true) else failure { return .Err(failure) }
+    // SAFETY: path is a NUL-terminated allocation and the output slot is writable.
+    // SAFETY: The returned handle is closed on failure or transferred into the owner.
+    unsafe {
+        var handle = null<*void>()
+        const result = openDatabase(input, addressOf(handle))
+        release(input)
+        if result != 0 {
+            if !isNull(handle) {
+                discard closeDatabase(handle)
+            }
+            return .Err(.Native(result))
+        }
+        return .Ok(own Connection { handle = handle })
+    }
+}
+
+fn copyText(value String, rejectNul bool) Result<*u8, Error> {
+    const length = text.ByteLen(value)
+    var index u64 = 0
+    while rejectNul && index < length {
+        const byte = text.ByteAt(value, index) else failure { return .Err(.InvalidText) }
+        if byte == 0 return .Err(.InvalidText)
+        index += 1
+    }
+    const data = bytes.FromText(value)
+    // SAFETY: allocate one additional byte, copy the complete string and write its terminator.
+    unsafe {
+        const buffer = allocate(usize.From(length + 1))
+        if isNull(buffer) return .Err(.Allocation)
+        data.CopyToRaw(buffer, length + 1) else failure {
+            release(buffer)
+            return .Err(.InvalidText)
+        }
+        *(buffer + usize.From(length)) = 0
+        return .Ok(buffer)
+    }
+}
+
+fn hasTrailingSql(tail *const u8) bool {
+    var offset usize = 0
+    // SAFETY: SQLite returned a pointer within the still-live NUL-terminated SQL input.
+    unsafe {
+        while *(tail + offset) != 0 {
+            const byte = *(tail + offset)
+            if byte != 32 && byte != 9 && byte != 10 && byte != 13 return true
+            offset += 1
+        }
+    }
+    false
+}
+
+fn status(result i32) Result<void, Error> {
+    if result == 0 return .Ok
+    .Err(.Native(result))
+}
+
+methods Connection {
+    fn LastInsertId(self) i64 {
+        // SAFETY: the live SQLite handle remains owned by this connection.
+        unsafe {
+            return lastRowId(self.handle)
+        }
+    }
+
+    fn Changes(self) i64 {
+        // SAFETY: the live SQLite handle remains owned by this connection.
+        unsafe {
+            return changeCount(self.handle)
+        }
+    }
+}
+
+methods Statement {
+    fn ColumnCount(self) i32 {
+        // SAFETY: column count reads the live statement metadata.
+        unsafe {
+            return columnCount(self.handle)
+        }
+    }
+
+    fn ColumnType(self, column i32) Result<i32, Error> {
+        self.checkColumn(column) else failure { return .Err(failure) }
+        // SAFETY: the current row and column index were checked above.
+        unsafe {
+            return .Ok(columnType(self.handle, column))
+        }
+    }
+
+    fn ColumnName(self, column i32) Result<String, Error> {
+        if column < 0 || column >= self.ColumnCount() return .Err(.InvalidColumn)
+        // SAFETY: SQLite owns the returned NUL-terminated name while this statement lives.
+        unsafe {
+            const pointer = columnName(self.handle, column)
+            if isNull(pointer) return .Err(.Allocation)
+            const length = u64.From(cLength(pointer))
+            const copied = bytes.CopyFromRaw(pointer, length) else failure { return .Err(.InvalidText) }
+            const result = copied.Text() else failure { return .Err(.InvalidText) }
+            return .Ok($result)
+        }
+    }
+}

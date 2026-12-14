@@ -1,0 +1,23 @@
+package orm
+
+test "changing one field produces one update without touching a computed column" {
+    const columns = [
+        ColumnDef { Name = "name" Type = .Text },
+        ColumnDef { Name = "age" Type = .Integer },
+        ColumnDef { Name = "total" Type = .Integer Computed = true }
+    ]
+    var snapshot = NewRow()
+    snapshot.Set("name", Value { Kind = .Text Text = "Ada" })
+    snapshot.Set("age", Value { Kind = .Integer Integer = 34 })
+    snapshot.Set("total", Value { Kind = .Integer Integer = 1 })
+    var entity = snapshot.Copy()
+    var before = ChangedFields(&snapshot, &entity, columns)
+    expect(match before.Get("age") { None: true Some(value): false })
+    entity.Set("age", Value { Kind = .Integer Integer = 35 })
+    entity.Set("total", Value { Kind = .Integer Integer = 2 })
+    var changes = ChangedFields(&snapshot, &entity, columns)
+    expect(match changes.Get("name") { None: true Some(value): false })
+    expect(match changes.Get("total") { None: true Some(value): false })
+    expect(match changes.Get("age") { Some(value): value.Integer == 35 None: false })
+    expect(match snapshot.Get("age") { Some(value): value.Integer == 34 None: false })
+}

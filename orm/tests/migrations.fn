@@ -1,0 +1,65 @@
+package orm
+
+test "unchanged model has an empty diff" {
+    const model = [ColumnDef { Name = "age" Type = .Integer }]
+    const operations = DiffColumns(model, model)
+    expect(operations.IsEmpty())
+}
+
+test "model diff emits additions and alterations before removals" {
+    const current = [
+        ColumnDef { Name = "age" Type = .Integer Nullable = true },
+        ColumnDef { Name = "legacy" Type = .Text }
+    ]
+    const target = [
+        ColumnDef { Name = "name" Type = .Text },
+        ColumnDef { Name = "age" Type = .Integer }
+    ]
+    var operations = DiffColumns(current, target)
+    expect(operations.Len() == 3)
+    const first = match operations.PopFront() { Some(op): op None: panic("expected add") }
+    expect(match first { AddColumn(column): column.Name == "name" _: false })
+    const second = match operations.PopFront() { Some(op): op None: panic("expected alter") }
+    expect(match second { AlterColumn(column): column.Name == "age" && !column.Nullable _: false })
+    const third = match operations.PopFront() { Some(op): op None: panic("expected drop") }
+    expect(match third { DropColumn(name): name == "legacy" _: false })
+}
+
+test "code-first plan creates and drops tables and suppresses unchanged tables" {
+    const empty [0]ColumnDef = []
+    const model = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const TableMigration { Table Change Indexes } = PlanTable("users", empty, model)
+    expect(Table == "users" && Indexes.IsEmpty())
+    expect(match Change { Create(columns): columns.Len() == 1 _: false })
+    const TableMigration { Table as removed Change as removal Indexes as removedIndexes } = PlanTable("users", model, empty)
+    expect(removed == "users" && removedIndexes.IsEmpty())
+    expect(match removal { Drop: true _: false })
+    const TableMigration { Table as stable Change as noChange Indexes as stableIndexes } = PlanTable("users", model, model)
+    expect(stable == "users" && stableIndexes.IsEmpty())
+    expect(match noChange { Unchanged: true _: false })
+}
+
+test "composite column order changes recreate the index" {
+    const current = [
+        IndexMember { Name = "user_role" Column = "user_id" Position = 1 },
+        IndexMember { Name = "user_role" Column = "role_id" Position = 2 }
+    ]
+    const reordered = [
+        IndexMember { Name = "user_role" Column = "role_id" Position = 2 },
+        IndexMember { Name = "user_role" Column = "user_id" Position = 1 }
+    ]
+    const changed = [
+        IndexMember { Name = "user_role" Column = "user_id" Position = 2 },
+        IndexMember { Name = "user_role" Column = "role_id" Position = 1 }
+    ]
+    const stable = DiffIndexes(current, reordered) else failure { panic("valid index rejected") }
+    expect(stable.IsEmpty())
+
+    const planned = DiffIndexes(current, changed) else failure { panic("valid index rejected") }
+    var operations = planned
+    expect(operations.Len() == 2)
+    const drop = match operations.PopFront() { Some(op): op None: panic("missing drop") }
+    expect(match drop { DropIndex(name): name == "user_role" _: false })
+    const create = match operations.PopFront() { Some(op): op None: panic("missing create") }
+    expect(match create { CreateIndex(index): index.Name == "user_role" && index.Members.Len() == 2 _: false })
+}

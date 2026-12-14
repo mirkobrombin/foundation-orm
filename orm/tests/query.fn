@@ -1,0 +1,56 @@
+package orm
+
+struct User {
+    Age i64
+}
+
+test "equality retains the stored column and typed value" {
+    const field = Field<User, i64> { Column = "age" }
+    const predicate = Eq($field, 35)
+    expect(predicate.Field.Column == "age")
+    expect(predicate.Value == 35)
+    expect(match predicate.Operator { Equal: true _: false })
+}
+
+test "AND and OR retain their reusable AST across evaluations" {
+    var filter = And(
+        Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 20))),
+        Or(
+            Where(IntegerCondition(Eq(Field<User, i64> { Column = "age" }, 35))),
+            Where(IntegerCondition(Eq(Field<User, i64> { Column = "age" }, 40)))
+        )
+    )
+    var row = NewRow()
+    row.Set("age", Value { Kind = .Integer Integer = 35 })
+    expect(filter.Matches(&row))
+    row.Set("age", Value { Kind = .Integer Integer = 30 })
+    expect(!filter.Matches(&row))
+    row.Set("age", Value { Kind = .Integer Integer = 40 })
+    expect(filter.Matches(&row))
+}
+
+test "LIKE handles prefix suffix substring and literal interior percent" {
+    var row = NewRow()
+    row.Set("name", Value { Kind = .Text Text = "Al%ice" })
+    var prefix = Where(TextCondition(Like(Field<User, String> { Column = "name" }, "Al%")))
+    var suffix = Where(TextCondition(Like(Field<User, String> { Column = "name" }, "%ice")))
+    var wildcard = Where(TextCondition(Like(Field<User, String> { Column = "name" }, "%")))
+    var middle = Where(TextCondition(Contains(Field<User, String> { Column = "name" }, "%i")))
+    var literal = Where(TextCondition(Like(Field<User, String> { Column = "name" }, "A%ice")))
+    expect(prefix.Matches(&row) && suffix.Matches(&row) && wildcard.Matches(&row))
+    expect(middle.Matches(&row) && !literal.Matches(&row))
+}
+
+test "IN retains typed candidates across repeated evaluation" {
+    var row = NewRow()
+    const candidates [2]i64 = [20, 35]
+    var filter = In(Integers(Field<User, i64> { Column = "age" }, candidates))
+    row.Set("age", Value { Kind = .Integer Integer = 35 })
+    expect(filter.Matches(&row))
+    row.Set("age", Value { Kind = .Integer Integer = 20 })
+    expect(filter.Matches(&row))
+    row.Set("age", Value { Kind = .Integer Integer = 9 })
+    expect(!filter.Matches(&row))
+    var negated = NotIn(Integers(Field<User, i64> { Column = "age" }, candidates))
+    expect(!negated.Matches(&row))
+}

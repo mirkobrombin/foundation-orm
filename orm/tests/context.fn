@@ -1,0 +1,50 @@
+package orm
+
+test "save accepts changes only after the transaction commits" {
+    const columns = [ColumnDef { Name = "age" Type = .Integer }]
+    var store = NewMemory()
+    var row = NewRow()
+    row.Set("age", Value { Kind = .Integer Integer = 34 })
+    var entries = [Add(userKey(), $row)]
+    expect(match Save(&store, "users", columns, &entries) { Ok: true Err(error): false })
+    expect(match entries[0].State() { Unchanged: true _: false })
+
+    expect(match store.Begin() { Ok: true Err(error): false })
+    expect(match Save(&store, "users", columns, &entries) { Ok: true Err(error): false })
+    entries[0].Entity.Set("age", Value { Kind = .Integer Integer = 35 })
+    expect(match Save(&store, "users", columns, &entries) {
+        Ok: false
+        Err(error): match error { TransactionActive: true _: false }
+    })
+    expect(match store.Rollback() { Ok: true Err(error): false })
+    expect(match Save(&store, "users", columns, &entries) { Ok: true Err(error): false })
+    var found = match store.Find("users", userKey()) {
+        Ok(result): match result { Some(value): value None: panic("missing stored user") }
+        Err(error): panic("could not load user")
+    }
+    expect(match found.Get("age") { Some(value): value.Integer == 35 None: false })
+}
+
+test "failed save rolls back generated inserts and keeps tracked keys unchanged" {
+    const columns = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }
+    ]
+    var store = NewMemory()
+    const conflict = Value { Kind = .Integer Integer = 42 }
+    expect(match store.Insert("users", $conflict, NewRow()) { Ok: true Err(error): false })
+    var entries = [AddGenerated("id", NewRow()), Add(userKey(), NewRow())]
+    expect(match Save(&store, "users", columns, &entries) {
+        Ok: false
+        Err(error): match error { DuplicateKey: true _: false }
+    })
+    expect(match entries[0].Key.Kind { Null: true _: false })
+    expect(match store.Find("users", Value { Kind = .Integer Integer = 1 }) {
+        Ok(found): match found { None: true Some(value): false }
+        Err(error): false
+    })
+
+    entries[1].Remove()
+    expect(match Save(&store, "users", columns, &entries) { Ok: true Err(error): false })
+    expect(entries[0].Key.Integer == 1)
+    expect(match entries[0].Entity.Get("id") { Some(value): value.Integer == 1 None: false })
+}

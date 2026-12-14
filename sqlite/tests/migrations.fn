@@ -1,0 +1,44 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+fn createMigration() own collections.List<orm.TableMigration> {
+    const empty [0]orm.ColumnDef = []
+    const fields = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    var changes = collections.NewList<orm.TableMigration>()
+    changes.PushFront(orm.PlanTable("users", empty, fields))
+    changes
+}
+
+test "SQLite applies generated DDL and records migration history atomically" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    const id = "001_create_users"
+    expect(match orm.ApplyMigration(&provider, id, createMigration()) {
+        Ok(applied): applied
+        Err(error): false
+    })
+    expect(match provider.HasMigration(id) { Ok(applied): applied Err(error): false })
+    expect(match orm.ApplyMigration(&provider, id, createMigration()) {
+        Ok(applied): !applied
+        Err(error): false
+    })
+
+    const empty [0]orm.ColumnDef = []
+    const old = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const updated = [orm.ColumnDef { Name = "id" Type = .Text PrimaryKey = true }]
+    var changes = collections.NewList<orm.TableMigration>()
+    changes.PushFront(orm.PlanTable("users", old, updated))
+    changes.PushFront(orm.PlanTable("before_failure", empty, old))
+    expect(match orm.ApplyMigration(&provider, "002_fails", $changes) {
+        Ok(applied): false
+        Err(error): match error { ApplyFailed: true _: false }
+    })
+    expect(match provider.HasMigration("002_fails") { Ok(applied): !applied Err(error): false })
+    var filter = orm.All()
+    expect(match provider.Execute("before_failure", &filter, orm.Page {}) {
+        Ok(rows): false
+        Err(error): true
+    })
+}

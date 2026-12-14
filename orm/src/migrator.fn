@@ -1,0 +1,60 @@
+package orm
+
+import std.collections
+
+enum MigrationError {
+    BeginFailed
+    HistoryFailed
+    ApplyFailed
+    CommitFailed
+}
+
+// A migration adapter owns its database-specific schema operations and history.
+contract MigrationStore {
+    fn BeginMigration(&self) Result<void, MigrationError>
+    fn HasMigration(&self, id String) Result<bool, MigrationError>
+    fn ApplyTable(&self, $migration TableMigration) Result<void, MigrationError>
+    fn RecordMigration(&self, id String) Result<void, MigrationError>
+    fn CommitMigration(&self) Result<void, MigrationError>
+    fn RollbackMigration(&self) void
+}
+
+// Applies one code-first migration and records it in the same transaction.
+fn ApplyMigration(
+    &store MigrationStore,
+    id String,
+    $changes own collections.List<TableMigration>
+) Result<bool, MigrationError> {
+    store.BeginMigration() else failure { return .Err(failure) }
+    const applied = store.HasMigration(id) else failure {
+        store.RollbackMigration()
+        return .Err(failure)
+    }
+    if applied {
+        store.RollbackMigration()
+        return .Ok(false)
+    }
+
+    var pending = changes
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(migration): {
+                store.ApplyTable($migration) else failure {
+                    store.RollbackMigration()
+                    return .Err(failure)
+                }
+            }
+            None: {}
+        }
+    }
+
+    store.RecordMigration(id) else failure {
+        store.RollbackMigration()
+        return .Err(failure)
+    }
+    store.CommitMigration() else failure {
+        store.RollbackMigration()
+        return .Err(failure)
+    }
+    .Ok(true)
+}

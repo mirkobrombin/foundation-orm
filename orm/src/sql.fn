@@ -1,0 +1,170 @@
+package orm
+
+import std.collections
+import std.format
+import std.text
+
+enum SqlDialect {
+    SQLite
+    PostgreSQL
+    MySQL
+    SQLServer
+}
+
+struct SqlFragment {
+    Text String
+    Parameters own collections.List<Value>
+}
+
+fn SqlPlaceholder(dialect SqlDialect, position u64) String {
+    match dialect {
+        SQLite: "?"
+        PostgreSQL: "$" + format.U64(position)
+        MySQL: "?"
+        SQLServer: "@p" + format.U64(position)
+    }
+}
+
+fn SqlIdentifier(dialect SqlDialect, name String) String {
+    match dialect {
+        SQLite: quoteIdentifier(name, "\"", "\"", 34)
+        PostgreSQL: quoteIdentifier(name, "\"", "\"", 34)
+        MySQL: quoteIdentifier(name, "`", "`", 96)
+        SQLServer: quoteIdentifier(name, "[", "]", 93)
+    }
+}
+
+fn quoteIdentifier(name String, open String, close String, closingByte u64) String {
+    var rendered = text.Copy(open)
+    var start u64 = 0
+    var index u64 = 0
+    const end = text.ByteLen(name)
+    while index < end {
+        const byte = text.ByteAt(name, index) else failure { panic("invalid identifier offset") }
+        if byte == closingByte {
+            const head = text.Slice(name, start, index + 1) else failure {
+                panic("invalid identifier boundary")
+            }
+            rendered = rendered + head + text.Copy(close)
+            start = index + 1
+        }
+        index += 1
+    }
+    const tail = text.Slice(name, start, end) else failure { panic("invalid identifier boundary") }
+    rendered + tail + text.Copy(close)
+}
+
+// Compiles the portable filter into SQL and its ordered bound arguments.
+fn CompileFilter(dialect SqlDialect, $filter own Filter) SqlFragment {
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const sql = compiler.compile($filter)
+    compiler.finish($sql)
+}
+
+struct sqlFilterCompiler {
+    dialect SqlDialect
+    reversed own collections.List<Value>
+    position u64 = 0
+
+    fn finish(&self, $sql String) SqlFragment {
+        var parameters = collections.NewList<Value>()
+        while !self.reversed.IsEmpty() {
+            match self.reversed.PopFront() {
+                Some(value): parameters.PushFront($value)
+                None: {}
+            }
+        }
+        SqlFragment { Text = sql Parameters = parameters }
+    }
+
+    fn bind(&self, $value Value) String {
+        self.reversed.PushFront($value)
+        self.position += 1
+        SqlPlaceholder(self.dialect, self.position)
+    }
+
+    fn compile(&self, $filter own Filter) String {
+        const Filter { Node } = filter
+        match Node {
+            All: "1 = 1"
+            Predicate(condition): self.predicate(condition)
+            Member(membership): self.membership($membership)
+            Columns(comparison): columnPredicate(self.dialect, comparison)
+            Aggregate(expression): {
+                const compiled = aggregateSql(self.dialect, expression.Function, expression.Field)
+                self.valuePredicate($compiled, expression.Operator, expression.Value.Copy())
+            }
+            Pair(pair): {
+                const FilterPair { Left Right Logic } = pair
+                const left = self.compile($Left)
+                const right = self.compile($Right)
+                const separator = match Logic { And: " AND " Or: " OR " }
+                "(" + left + separator + right + ")"
+            }
+        }
+    }
+
+    fn predicate(&self, condition Condition) String {
+        const column = SqlIdentifier(self.dialect, condition.Column)
+        self.valuePredicate($column, condition.Operator, condition.Value.Copy())
+    }
+
+    fn valuePredicate(&self, $left String, comparison Comparison, $value Value) String {
+        const operator = match comparison {
+            IsNull: { return left + " IS NULL" }
+            IsNotNull: { return left + " IS NOT NULL" }
+            _: sqlComparison(comparison)
+        }
+        left + operator + self.bind($value)
+    }
+
+    fn membership(&self, $membership Membership) String {
+        const Membership { Column Values Negated } = membership
+        const column = SqlIdentifier(self.dialect, Column)
+        var values = Values
+        if values.IsEmpty() {
+            if Negated return column + " IS NOT NULL"
+            return column + " = NULL"
+        }
+
+        const open = if Negated { " NOT IN (" } else { " IN (" }
+        var rendered = column + open
+        var separator = ""
+        while !values.IsEmpty() {
+            match values.PopFront() {
+                Some(value): {
+                    rendered = rendered + text.Copy(separator) + self.bind($value)
+                    separator = ", "
+                }
+                None: {}
+            }
+        }
+        rendered + ")"
+    }
+}
+
+
+
+fn sqlComparison(operator Comparison) String {
+    match operator {
+        Equal: " = "
+        NotEqual: " != "
+        Greater: " > "
+        GreaterOrEqual: " >= "
+        Less: " < "
+        LessOrEqual: " <= "
+        Like: " LIKE "
+        _: " = "
+    }
+}
+
+fn columnSql(dialect SqlDialect, column ColumnRef) String {
+    const field = SqlIdentifier(dialect, column.Column)
+    if column.Table == "" return field
+    SqlIdentifier(dialect, column.Table) + "." + field
+}
+
+fn columnPredicate(dialect SqlDialect, comparison ColumnComparison) String {
+    columnSql(dialect, comparison.Left) + sqlComparison(comparison.Operator) +
+        columnSql(dialect, comparison.Right)
+}

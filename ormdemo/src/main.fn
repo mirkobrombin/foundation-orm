@@ -1,0 +1,68 @@
+package ormdemo
+
+import orm
+
+struct User {
+    Age i64
+}
+
+struct UserMapper implements orm.Mapper<User> {
+    fn Table(self) String {
+        "users"
+    }
+
+    fn Encode(self, $user User) orm.Row {
+        var row = orm.NewRow()
+        row.Set("age", orm.Value { Kind = .Integer Integer = user.Age })
+        row
+    }
+
+    fn Decode(self, $row orm.Row) Result<User, orm.MappingError> {
+        var data = row
+        match data.Get("age") {
+            Some(value): match value.Kind {
+                Integer: .Ok(User { Age = value.Integer })
+                _: .Err(.InvalidColumn("age"))
+            }
+            None: .Err(.MissingColumn("age"))
+        }
+    }
+}
+
+fn key() orm.Value {
+    orm.Value { Kind = .Integer Integer = 42 }
+}
+
+fn birthday(&user User) void {
+    user.Age += 1
+}
+
+fn main() i32 {
+    var store = orm.NewMemory()
+    const mapper = UserMapper {}
+    const columns = [orm.ColumnDef { Name = "age" Type = .Integer }]
+    var entries = [orm.AddEntity<User>(mapper, key(), User { Age = 34 })]
+    orm.Save(&store, mapper.Table(), columns, &entries) else failure { return 1 }
+
+    const loaded = orm.FindEntry(&store, mapper.Table(), key()) else failure { return 1 }
+    const tracked = match loaded { Some(entry): entry None: { return 1 } }
+    var updates = [$tracked]
+    orm.EditEntity<User>(&updates[0], mapper, birthday) else failure { return 1 }
+    orm.Save(&store, mapper.Table(), columns, &updates) else failure { return 1 }
+
+    const found = orm.FindEntity<User>(&store, mapper, key()) else failure { return 1 }
+    const updated = match found {
+        Some(user): user.Age == 35
+        None: false
+    }
+    if !updated return 1
+
+    const encoded = orm.EncodeSnapshot(mapper.Table(), columns) else failure { return 1 }
+    const snapshot = orm.DecodeSnapshot(encoded) else failure { return 1 }
+    const orm.TableMigration { Table Change Indexes } = orm.PlanSnapshot($snapshot, columns)
+    if Table != mapper.Table() || !Indexes.IsEmpty() return 1
+    match Change {
+        Unchanged: 0
+        _: 1
+    }
+}

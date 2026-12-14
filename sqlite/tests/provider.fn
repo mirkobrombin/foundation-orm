@@ -1,0 +1,57 @@
+package orm.sqlite
+
+import orm
+
+struct Person {}
+
+fn key(number i64) orm.Value {
+    orm.Value { Kind = .Integer Integer = number }
+}
+
+test "SQLite provider saves and queries tracked rows through orm contracts" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open provider") }
+    var provider = opened
+    provider.Schema("CREATE TABLE users (pk INTEGER PRIMARY KEY, name TEXT, age INTEGER, active INTEGER)") else failure {
+        panic("cannot create table")
+    }
+    provider.PrimaryKey("users", "pk")
+    provider.BooleanColumn("users", "active")
+    const columns = [
+        orm.ColumnDef { Name = "pk" Type = .Integer PrimaryKey = true AutoIncrement = true },
+        orm.ColumnDef { Name = "name" Type = .Text },
+        orm.ColumnDef { Name = "age" Type = .Integer },
+        orm.ColumnDef { Name = "active" Type = .Boolean }
+    ]
+    var row = orm.NewRow()
+    row.Set("name", orm.Value { Kind = .Text Text = "O'Brien" })
+    row.Set("age", key(34))
+    row.Set("active", orm.Value { Kind = .Boolean Boolean = true })
+    var entries = [orm.AddGenerated("pk", $row)]
+    orm.Save(&provider, "users", columns, &entries) else failure { panic("cannot save row") }
+    expect(entries[0].Key.Integer == 1)
+    entries[0].Entity.Set("age", key(35))
+    orm.Save(&provider, "users", columns, &entries) else failure { panic("cannot patch row") }
+
+    const found = provider.Find("users", key(1)) else failure { panic("cannot find row") }
+    const selected = match found { Some(row): row None: { panic("missing persisted row") } }
+    var persisted = selected
+    expect(match persisted.Get("name") { Some(value): value.Text == "O'Brien" None: false })
+    expect(match persisted.Get("age") { Some(value): value.Integer == 35 None: false })
+    expect(match persisted.Get("active") { Some(value): value.Boolean None: false })
+
+    var filter = orm.Where(orm.IntegerCondition(orm.Gt(orm.Field<Person, i64> { Column = "age" }, 30)))
+    const rows = provider.Execute("users", &filter, orm.Page { Limit = 1 }) else failure {
+        panic("cannot query users")
+    }
+    expect(rows.Len() == 1)
+
+    provider.Begin() else failure { panic("cannot start transaction") }
+    provider.Delete("users", key(1)) else failure { panic("cannot delete in transaction") }
+    provider.Rollback() else failure { panic("cannot roll back") }
+    const rolledBack = provider.Find("users", key(1)) else failure { panic("cannot check rollback") }
+    expect(match rolledBack { Some(row): true None: false })
+    entries[0].Remove()
+    orm.Save(&provider, "users", columns, &entries) else failure { panic("cannot delete row") }
+    const removed = provider.Find("users", key(1)) else failure { panic("cannot check deletion") }
+    expect(match removed { Some(row): false None: true })
+}

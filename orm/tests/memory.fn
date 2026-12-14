@@ -1,0 +1,76 @@
+package orm
+
+fn userKey() Value {
+    Value { Kind = .Integer Integer = 42 }
+}
+
+test "memory provider isolates returned rows and rolls back partial updates" {
+    var store = NewMemory()
+    var row = NewRow()
+    row.Set("name", Value { Kind = .Text Text = "Ada" })
+    row.Set("age", Value { Kind = .Integer Integer = 34 })
+    expect(match store.Insert("users", userKey(), $row) { Ok: true Err(error): false })
+    expect(match store.Begin() { Ok: true Err(error): false })
+    var changes = NewRow()
+    changes.Set("age", Value { Kind = .Integer Integer = 35 })
+    expect(match store.Update("users", userKey(), $changes) { Ok: true Err(error): false })
+    var found = match store.Find("users", userKey()) {
+        Ok(result): match result { Some(value): value None: panic("missing stored user") }
+        Err(error): panic("could not load user")
+    }
+    expect(match found.Get("age") { Some(value): value.Integer == 35 None: false })
+    expect(match found.Get("name") { Some(value): value.Text == "Ada" None: false })
+    found.Set("age", Value { Kind = .Integer Integer = 50 })
+    var stored = match store.Find("users", userKey()) {
+        Ok(result): match result { Some(value): value None: panic("missing stored user") }
+        Err(error): panic("could not load user")
+    }
+    expect(match stored.Get("age") { Some(value): value.Integer == 35 None: false })
+    expect(match store.Rollback() { Ok: true Err(error): false })
+    var restored = match store.Find("users", userKey()) {
+        Ok(result): match result { Some(value): value None: panic("missing restored user") }
+        Err(error): panic("could not load user")
+    }
+    expect(match restored.Get("age") { Some(value): value.Integer == 34 None: false })
+    expect(match store.Delete("users", userKey()) { Ok: true Err(error): false })
+    expect(match store.Find("users", userKey()) { Ok(found): match found { None: true Some(value): false } Err(error): false })
+}
+
+test "provider executes typed predicates on the selected table" {
+    var store = NewMemory()
+    var row = NewRow()
+    row.Set("age", Value { Kind = .Integer Integer = 35 })
+    const another = row.Copy()
+    expect(match store.Insert("users", userKey(), $row) { Ok: true Err(error): false })
+    expect(match store.Insert("other", userKey(), $another) { Ok: true Err(error): false })
+    var filters = Where(IntegerCondition(Eq(Field<User, i64> { Column = "age" }, 35)))
+    expect(match store.Execute("users", &filters, Page {}) { Ok(rows): rows.Len() == 1 Err(error): false })
+    var none = Where(IntegerCondition(Ne(Field<User, i64> { Column = "age" }, 35)))
+    expect(match store.Execute("users", &none, Page {}) { Ok(rows): rows.Len() == 0 Err(error): false })
+}
+
+test "memdoc ordered query applies offset and limit to matching rows" {
+    var store = NewMemory()
+    var index i64 = 0
+    while index < 20 {
+        var row = NewRow()
+        row.Set("age", Value { Kind = .Integer Integer = 10 + index })
+        const key = Value { Kind = .Integer Integer = index + 1 }
+        expect(match store.Insert("users", $key, $row) { Ok: true Err(error): false })
+        index += 1
+    }
+    var filters = Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 20)))
+    var rows = match store.Execute("users", &filters, Page { Offset = 2 Limit = 5 }) {
+        Ok(found): found
+        Err(error): panic("query failed")
+    }
+    expect(rows.Len() == 5)
+    while !rows.IsEmpty() {
+        var row = match rows.PopFront() { Some(found): found None: panic("missing result") }
+        expect(match row.Get("age") { Some(value): value.Integer > 20 None: false })
+    }
+    var present = Where(IsNotNull(Field<User, i64> { Column = "age" }))
+    var absent = Where(IsNull(Field<User, i64> { Column = "age" }))
+    expect(match store.Execute("users", &present, Page {}) { Ok(found): found.Len() == 20 Err(error): false })
+    expect(match store.Execute("users", &absent, Page {}) { Ok(found): found.Len() == 0 Err(error): false })
+}

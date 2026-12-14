@@ -1,0 +1,156 @@
+package orm
+
+import std.collections
+import std.fs
+import std.format
+import std.json
+import std.text
+
+enum SnapshotError {
+    Read(fs.HostError)
+    Write(fs.HostError)
+    Parse(json.Error)
+    Encode(json.WriteError)
+    InvalidSchema
+}
+
+fn encodeColumn(definition ColumnDef) json.Value {
+    var values = json.NewArray()
+    values.Add(.Text(text.Copy(definition.Name)))
+    values.Add(.Number(format.U64(columnTypeCode(definition.Type))))
+    values.Add(.Bool(definition.PrimaryKey))
+    values.Add(.Bool(definition.AutoIncrement))
+    values.Add(.Bool(definition.Nullable))
+    values.Add(.Bool(definition.Computed))
+    values.Add(.Text(text.Copy(definition.Default)))
+    .Array($values)
+}
+
+fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
+    const encoded = match value {
+        Array(items): items
+        _: { return .Err(.InvalidSchema) }
+    }
+    var items = encoded
+    if items.Len() != 7 return .Err(.InvalidSchema)
+    const name = takeText(&items) else failure { return .Err(failure) }
+    const kind = match items.PopFront() {
+        Some(code): match code {
+            Number("0"): ColumnType.Integer
+            Number("1"): ColumnType.Text
+            Number("2"): ColumnType.Boolean
+            Number("3"): ColumnType.Float
+            Number("4"): ColumnType.Bytes
+            _: { return .Err(.InvalidSchema) }
+        }
+        None: { return .Err(.InvalidSchema) }
+    }
+    const primaryKey = takeBool(&items) else failure { return .Err(failure) }
+    const autoIncrement = takeBool(&items) else failure { return .Err(failure) }
+    const nullable = takeBool(&items) else failure { return .Err(failure) }
+    const computed = takeBool(&items) else failure { return .Err(failure) }
+    const defaultValue = takeText(&items) else failure { return .Err(failure) }
+    .Ok(ColumnDef {
+        Name = name
+        Type = kind
+        PrimaryKey = primaryKey
+        AutoIncrement = autoIncrement
+        Nullable = nullable
+        Computed = computed
+        Default = defaultValue
+    })
+}
+
+fn takeText(&items json.Array) Result<String, SnapshotError> {
+    match items.PopFront() {
+        Some(value): match value { Text(content): .Ok($content) _: .Err(.InvalidSchema) }
+        None: .Err(.InvalidSchema)
+    }
+}
+
+fn takeBool(&items json.Array) Result<bool, SnapshotError> {
+    match items.PopFront() {
+        Some(value): match value { Bool(content): .Ok(content) _: .Err(.InvalidSchema) }
+        None: .Err(.InvalidSchema)
+    }
+}
+
+struct Snapshot {
+    Table String
+    Columns own collections.List<ColumnDef>
+}
+
+fn EncodeSnapshot(table String, columns [ColumnDef]) Result<String, SnapshotError> {
+    var values = json.NewArray()
+    var index usize = 0
+    while index < len(columns) {
+        values.Add(encodeColumn(columns[index]))
+        index += 1
+    }
+    var document = json.NewObject()
+    document.Set("version", .Number("1")) else failure { return .Err(.InvalidSchema) }
+    document.Set("table", .Text(text.Copy(table))) else failure { return .Err(.InvalidSchema) }
+    document.Set("columns", .Array($values)) else failure { return .Err(.InvalidSchema) }
+    const encoded = json.Stringify(.Object($document)) else failure { return .Err(.Encode(failure)) }
+    .Ok($encoded)
+}
+
+fn DecodeSnapshot(source String) Result<Snapshot, SnapshotError> {
+    const document = json.Parse(source) else failure { return .Err(.Parse(failure)) }
+    match document {
+        Object(metadata): decodeSnapshotObject($metadata)
+        _: .Err(.InvalidSchema)
+    }
+}
+
+fn decodeSnapshotObject($metadata own json.Object) Result<Snapshot, SnapshotError> {
+    var document = metadata
+    const validVersion = match document.Take("version") {
+        Some(value): match value { Number("1"): true _: false }
+        None: false
+    }
+    if !validVersion return .Err(.InvalidSchema)
+    const table = match document.Take("table") {
+        Some(value): match value { Text(name): name _: { return .Err(.InvalidSchema) } }
+        None: { return .Err(.InvalidSchema) }
+    }
+    const encodedColumns = match document.Take("columns") {
+        Some(value): match value { Array(items): items _: { return .Err(.InvalidSchema) } }
+        None: { return .Err(.InvalidSchema) }
+    }
+    const columns = decodeColumns($encodedColumns) else failure { return .Err(failure) }
+    .Ok(Snapshot { Table = table Columns = columns })
+}
+
+fn decodeColumns($array own json.Array) Result<own collections.List<ColumnDef>, SnapshotError> {
+    var input = array
+    var reversed = collections.NewList<ColumnDef>()
+    while input.Len() > 0 {
+        match input.PopFront() {
+            Some(value): {
+                const column = decodeColumn($value) else failure { return .Err(failure) }
+                reversed.PushFront($column)
+            }
+            None: { return .Err(.InvalidSchema) }
+        }
+    }
+    var columns = collections.NewList<ColumnDef>()
+    while !reversed.IsEmpty() {
+        match reversed.PopFront() {
+            Some(column): columns.PushFront($column)
+            None: {}
+        }
+    }
+    .Ok($columns)
+}
+
+fn WriteSnapshot(path String, table String, columns [ColumnDef], limit u64) Result<void, SnapshotError> {
+    const encoded = EncodeSnapshot(table, columns) else failure { return .Err(failure) }
+    fs.WriteTextAtomic(path, encoded, limit) else failure { return .Err(.Write(failure)) }
+    .Ok
+}
+
+fn ReadSnapshot(path String, limit u64) Result<Snapshot, SnapshotError> {
+    const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    DecodeSnapshot(source)
+}

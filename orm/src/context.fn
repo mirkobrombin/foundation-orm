@@ -1,0 +1,162 @@
+package orm
+
+import std.collections
+import std.text
+
+enum EntityState {
+    Unchanged
+    Added
+    Deleted
+    Detached
+}
+
+struct Entry {
+    Key Value
+    Entity Row
+    snapshot Row
+    state EntityState
+    generatedColumn String = ""
+
+    fn Remove(&self) void {
+        self.state = match self.state {
+            Added: .Detached
+            Detached: .Detached
+            _: .Deleted
+        }
+    }
+
+    fn State(self) EntityState {
+        self.state
+    }
+
+    fn pending(&self, columns [ColumnDef]) bool {
+        match self.state {
+            Added: true
+            Deleted: true
+            Detached: false
+            Unchanged: !self.changes(columns).IsEmpty()
+        }
+    }
+
+    fn write(&self, &provider Provider, table String, columns [ColumnDef]) Result<Option<Value>, StoreError> {
+        match self.state {
+            Added: {
+                if self.generatedColumn != "" {
+                    const key = provider.InsertGenerated(
+                        text.Copy(table), text.Copy(self.generatedColumn), self.Entity.Copy()
+                    ) else failure { return .Err(failure) }
+                    return .Ok(.Some($key))
+                }
+                provider.Insert(text.Copy(table), self.Key.Copy(), self.Entity.Copy()) else failure {
+                    return .Err(failure)
+                }
+            }
+            Deleted: {
+                provider.Delete(table, self.Key.Copy()) else failure { return .Err(failure) }
+            }
+            Detached: {}
+            Unchanged: {
+                const changes = self.changes(columns)
+                if changes.IsEmpty() return .Ok(.None)
+                provider.Update(table, self.Key.Copy(), $changes) else failure { return .Err(failure) }
+            }
+        }
+        .Ok(.None)
+    }
+
+    fn changes(&self, columns [ColumnDef]) Row {
+        var original = replace self.snapshot with NewRow()
+        const changes = ChangedFields(&original, &self.Entity, columns)
+        self.snapshot = original
+        changes
+    }
+
+    fn accept(&self) void {
+        match self.state {
+            Added: {
+                self.snapshot = self.Entity.Copy()
+                self.state = .Unchanged
+            }
+            Unchanged: { self.snapshot = self.Entity.Copy() }
+            Deleted: { self.state = .Detached }
+            Detached: {}
+        }
+    }
+}
+
+fn Attach($key Value, $entity Row) Entry {
+    var current = entity
+    const snapshot = current.Copy()
+    Entry { Key = key Entity = current snapshot = snapshot state = .Unchanged }
+}
+
+fn Add($key Value, $entity Row) Entry {
+    Entry { Key = key Entity = entity snapshot = NewRow() state = .Added }
+}
+
+fn AddGenerated($column String, $entity Row) Entry {
+    Entry {
+        Key = Value { Kind = .Null }
+        Entity = entity
+        snapshot = NewRow()
+        state = .Added
+        generatedColumn = column
+    }
+}
+
+struct generatedKey {
+    index usize
+    key Value
+}
+
+// Flushes tracked entries for one model and accepts their snapshots after commit.
+fn Save(
+    &provider Provider,
+    table String,
+    columns [ColumnDef],
+    &entries [Entry]
+) Result<void, StoreError> {
+    var index usize = 0
+    while index < len(entries) {
+        if entries[index].pending(columns) break
+        index += 1
+    }
+    if index == len(entries) return .Ok
+
+    provider.Begin() else failure { return .Err(failure) }
+    var generated = collections.NewList<generatedKey>()
+    while index < len(entries) {
+        const assigned = entries[index].write(&provider, table, columns) else failure {
+            discard provider.Rollback()
+            return .Err(failure)
+        }
+        match assigned {
+            Some(key): generated.PushFront(generatedKey { index = index key = key })
+            None: {}
+        }
+        index += 1
+    }
+    provider.Commit() else failure {
+        discard provider.Rollback()
+        return .Err(failure)
+    }
+
+    while !generated.IsEmpty() {
+        match generated.PopFront() {
+            Some(assigned): {
+                const generatedKey { index as entryIndex key } = assigned
+                const column = text.Copy(entries[entryIndex].generatedColumn)
+                entries[entryIndex].Entity.Set($column, key.Copy())
+                entries[entryIndex].Key = key
+            }
+            None: {}
+        }
+    }
+
+    index = 0
+    while index < len(entries) {
+        entries[index].accept()
+        index += 1
+    }
+    .Ok
+}

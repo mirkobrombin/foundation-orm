@@ -1,0 +1,226 @@
+package orm
+
+import std.collections
+import std.text
+
+enum DdlError {
+    EmptyTable
+    EmptyIndex
+    InvalidIdentity
+    RebuildRequired
+}
+
+// Renders the statements for an ORM-generated migration plan.
+fn CompileMigration(
+    dialect SqlDialect, $plan TableMigration
+) Result<own collections.List<String>, DdlError> {
+    const TableMigration { Table Change Indexes } = plan
+    const table = SqlIdentifier(dialect, Table)
+    var statements = collections.NewList<String>()
+    var creates = collections.NewList<IndexDef>()
+    var indexes = Indexes
+    while !indexes.IsEmpty() {
+        match indexes.PopFront() {
+            Some(operation): match operation {
+                DropIndex(name): statements.PushFront(dropIndex(dialect, table, name))
+                CreateIndex(definition): creates.PushFront($definition)
+            }
+            None: {}
+        }
+    }
+
+    match Change {
+        Create(columns): {
+            const sql = createTable(dialect, table, $columns) else failure { return .Err(failure) }
+            statements.PushFront($sql)
+        }
+        Alter(columns): {
+            var changes = columns
+            while !changes.IsEmpty() {
+                match changes.PopFront() {
+                    Some(change): {
+                        const sql = alterTable(dialect, table, $change) else failure { return .Err(failure) }
+                        statements.PushFront($sql)
+                    }
+                    None: {}
+                }
+            }
+        }
+        Drop: statements.PushFront("DROP TABLE IF EXISTS " + text.Copy(table))
+        Unchanged: {}
+    }
+
+    var definitions = inSqlOrder($creates)
+    while !definitions.IsEmpty() {
+        match definitions.PopFront() {
+            Some(definition): {
+                const sql = createIndex(dialect, table, $definition) else failure { return .Err(failure) }
+                statements.PushFront($sql)
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($statements))
+}
+
+fn createTable(
+    dialect SqlDialect, table String, $fields own collections.List<ColumnDef>
+) Result<String, DdlError> {
+    var columns = fields
+    if columns.IsEmpty() return .Err(.EmptyTable)
+    var current = collections.NewList<ColumnDef>()
+    var keys u64 = 0
+    var names = ""
+    var separator = ""
+    while !columns.IsEmpty() {
+        match columns.PopFront() {
+            Some(column): {
+                if column.PrimaryKey {
+                    names = names + text.Copy(separator) + SqlIdentifier(dialect, column.Name)
+                    separator = ", "
+                    keys += 1
+                }
+                current.PushFront($column)
+            }
+            None: {}
+        }
+    }
+
+    var ordered = inSqlOrder($current)
+    var definitions = ""
+    var prefix = "\n  "
+    while !ordered.IsEmpty() {
+        match ordered.PopFront() {
+            Some(column): {
+                if keys > 1 && column.AutoIncrement return .Err(.InvalidIdentity)
+                const sql = columnDdl(dialect, column, keys == 1) else failure { return .Err(failure) }
+                definitions = definitions + text.Copy(prefix) + sql
+                prefix = ",\n  "
+            }
+            None: {}
+        }
+    }
+    if keys > 1 {
+        definitions = definitions + ",\n  PRIMARY KEY (" + names + ")"
+    }
+    const guard = match dialect { SQLServer: "" _: "IF NOT EXISTS " }
+    .Ok("CREATE TABLE " + guard + text.Copy(table) + " (" + definitions + "\n)")
+}
+
+fn columnDdl(dialect SqlDialect, column ColumnDef, inlineKey bool) Result<String, DdlError> {
+    const identity = identityClause(dialect, column) else failure { return .Err(failure) }
+    const sqlType = columnSqlType(dialect, column.Type, column.AutoIncrement)
+    var rendered = SqlIdentifier(dialect, column.Name) + " " + sqlType
+    match dialect {
+        SQLite: {}
+        _: { rendered = rendered + text.Copy(identity) }
+    }
+    if column.PrimaryKey && inlineKey {
+        rendered = rendered + " PRIMARY KEY"
+    }
+    if !(column.PrimaryKey && inlineKey) && !column.Nullable {
+        rendered = rendered + " NOT NULL"
+    }
+    match dialect {
+        SQLite: { rendered = rendered + identity }
+        _: {}
+    }
+    if column.Default != "" {
+        rendered = rendered + " DEFAULT " + text.Copy(column.Default)
+    }
+    .Ok($rendered)
+}
+
+fn identityClause(dialect SqlDialect, column ColumnDef) Result<String, DdlError> {
+    if !column.AutoIncrement return .Ok("")
+    if columnTypeCode(column.Type) != 0 return .Err(.InvalidIdentity)
+    match dialect {
+        SQLite: {
+            if !column.PrimaryKey return .Err(.InvalidIdentity)
+            .Ok(" AUTOINCREMENT")
+        }
+        PostgreSQL: .Ok("")
+        MySQL: .Ok(" AUTO_INCREMENT")
+        SQLServer: .Ok(" IDENTITY(1,1)")
+    }
+}
+
+fn columnSqlType(dialect SqlDialect, kind ColumnType, autoIncrement bool) String {
+    match kind {
+        Integer: match dialect {
+            PostgreSQL: if autoIncrement { "SERIAL" } else { "INTEGER" }
+            _: "INTEGER"
+        }
+        Text: match dialect { SQLServer: "NVARCHAR(MAX)" _: "TEXT" }
+        Boolean: match dialect { SQLServer: "BIT" _: "BOOLEAN" }
+        Float: match dialect { SQLite: "REAL" SQLServer: "FLOAT" _: "DOUBLE PRECISION" }
+        Bytes: match dialect { PostgreSQL: "BYTEA" SQLServer: "VARBINARY(MAX)" _: "BLOB" }
+    }
+}
+
+fn alterTable(dialect SqlDialect, table String, $change MigrationOp) Result<String, DdlError> {
+    const prefix = "ALTER TABLE " + text.Copy(table)
+    match change {
+        AddColumn(column): {
+            const keyword = match dialect { SQLServer: " ADD " _: " ADD COLUMN " }
+            const definition = columnDdl(dialect, column, true) else failure { return .Err(failure) }
+            .Ok(prefix + keyword + definition)
+        }
+        DropColumn(name): .Ok(prefix + " DROP COLUMN " + SqlIdentifier(dialect, name))
+        AlterColumn(column): {
+            const field = SqlIdentifier(dialect, column.Name)
+            const sqlType = columnSqlType(dialect, column.Type, false)
+            match dialect {
+                SQLite: .Err(.RebuildRequired)
+                PostgreSQL: {
+                    const nullability = if column.Nullable { " DROP NOT NULL" } else { " SET NOT NULL" }
+                    const defaultClause = if column.Default == "" { " DROP DEFAULT" } else {
+                        " SET DEFAULT " + text.Copy(column.Default)
+                    }
+                    const typeChange = " ALTER COLUMN " + text.Copy(field) + " TYPE " + sqlType
+                    const nullChange = ", ALTER COLUMN " + text.Copy(field) + nullability
+                    const defaultChange = ", ALTER COLUMN " + field + defaultClause
+                    .Ok(prefix + typeChange + nullChange + defaultChange)
+                }
+                MySQL: {
+                    const definition = columnDdl(dialect, column, false) else failure { return .Err(failure) }
+                    .Ok(prefix + " MODIFY COLUMN " + definition)
+                }
+                SQLServer: {
+                    const nullability = if column.Nullable { " NULL" } else { " NOT NULL" }
+                    .Ok(prefix + " ALTER COLUMN " + field + " " + sqlType + nullability)
+                }
+            }
+        }
+    }
+}
+
+fn createIndex(dialect SqlDialect, table String, $definition IndexDef) Result<String, DdlError> {
+    const IndexDef { Name Unique Members } = definition
+    var remaining = Members
+    if remaining.IsEmpty() return .Err(.EmptyIndex)
+    var columns = ""
+    var separator = ""
+    while !remaining.IsEmpty() {
+        match remaining.PopFront() {
+            Some(member): {
+                columns = columns + text.Copy(separator) + SqlIdentifier(dialect, member.Column)
+                separator = ", "
+            }
+            None: {}
+        }
+    }
+    const unique = if Unique { "UNIQUE " } else { "" }
+    const guard = match dialect { SQLite: "IF NOT EXISTS " PostgreSQL: "IF NOT EXISTS " _: "" }
+    .Ok("CREATE " + unique + "INDEX " + guard + SqlIdentifier(dialect, Name) +
+        " ON " + text.Copy(table) + " (" + columns + ")")
+}
+
+fn dropIndex(dialect SqlDialect, table String, index String) String {
+    const name = SqlIdentifier(dialect, index)
+    match dialect {
+        MySQL: "DROP INDEX " + name + " ON " + text.Copy(table)
+        SQLServer: "DROP INDEX IF EXISTS " + name + " ON " + text.Copy(table)
+        _: "DROP INDEX IF EXISTS " + name
+    }
+}

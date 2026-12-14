@@ -1,0 +1,209 @@
+package orm
+
+import std.collections
+import std.text
+
+struct storedRow {
+    table String
+    key Value
+    row Row
+
+    fn Copy(&self) storedRow {
+        storedRow { table = text.Copy(self.table) key = self.key.Copy() row = self.row.Copy() }
+    }
+}
+
+struct memoryBackup {
+    rows own collections.List<storedRow>
+    sequences Row
+}
+
+struct Memory implements Provider {
+    rows own collections.List<storedRow>
+    sequences Row
+    backup Option<memoryBackup> = .None
+
+    fn Execute(
+        &self,
+        table String,
+        &filter Filter,
+        page Page
+    ) Result<own collections.List<Row>, StoreError> {
+        var kept = collections.NewList<storedRow>()
+        var found = collections.NewList<Row>()
+        var matched u64 = 0
+        var selected u64 = 0
+        while !self.rows.IsEmpty() {
+            match self.rows.PopFront() {
+                Some(entry): {
+                    var current = entry
+                    if current.table == table && filter.Matches(&current.row) {
+                        if matched >= page.Offset && (page.Limit == 0 || selected < page.Limit) {
+                            found.PushFront(current.row.Copy())
+                            selected += 1
+                        }
+                        matched += 1
+                    }
+                    kept.PushFront($current)
+                }
+                None: {}
+            }
+        }
+        self.restore(&kept)
+        .Ok($found)
+    }
+
+    fn Find(&self, table String, $key Value) Result<Option<Row>, StoreError> {
+        match self.take(table, key) {
+            Some(entry): {
+                var current = entry
+                const row = current.row.Copy()
+                self.rows.PushFront($current)
+                .Ok(.Some($row))
+            }
+            None: .Ok(.None)
+        }
+    }
+
+    fn Insert(&self, $table String, $key Value, $row Row) Result<void, StoreError> {
+        match self.take(table, key) {
+            Some(entry): {
+                self.rows.PushFront($entry)
+                .Err(.DuplicateKey)
+            }
+            None: {
+                self.rows.PushFront(storedRow { table = table key = key row = row })
+                .Ok
+            }
+        }
+    }
+
+    fn InsertGenerated(
+        &self,
+        $table String,
+        $column String,
+        $row Row
+    ) Result<Value, StoreError> {
+        var current = row
+        var next = match self.sequences.Get(table) { Some(value): value.Integer None: 0 }
+        while next < 9223372036854775807 {
+            next += 1
+            const key = Value { Kind = .Integer Integer = next }
+            match self.take(table, key) {
+                Some(entry): self.rows.PushFront($entry)
+                None: {
+                    current.Set($column, key.Copy())
+                    self.sequences.Set(text.Copy(table), key.Copy())
+                    self.rows.PushFront(storedRow { table = table key = key.Copy() row = current })
+                    return .Ok($key)
+                }
+            }
+        }
+        .Err(.KeySpaceExhausted)
+    }
+
+    fn Update(&self, table String, $key Value, $changes Row) Result<void, StoreError> {
+        match self.take(table, key) {
+            Some(entry): {
+                var current = entry
+                current.row.Apply($changes)
+                self.rows.PushFront($current)
+                .Ok
+            }
+            None: .Err(.MissingKey)
+        }
+    }
+
+    fn Delete(&self, table String, $key Value) Result<void, StoreError> {
+        match self.take(table, key) {
+            Some(entry): {
+                discard entry
+                .Ok
+            }
+            None: .Err(.MissingKey)
+        }
+    }
+
+    fn Begin(&self) Result<void, StoreError> {
+        const previous = replace self.backup with .None
+        match previous {
+            Some(snapshot): {
+                self.backup = .Some($snapshot)
+                .Err(.TransactionActive)
+            }
+            None: {
+                var snapshot = collections.NewList<storedRow>()
+                var kept = collections.NewList<storedRow>()
+                while !self.rows.IsEmpty() {
+                    match self.rows.PopFront() {
+                        Some(entry): {
+                            var current = entry
+                            snapshot.PushFront(current.Copy())
+                            kept.PushFront($current)
+                        }
+                        None: {}
+                    }
+                }
+                self.restore(&kept)
+                self.backup = .Some(memoryBackup { rows = snapshot sequences = self.sequences.Copy() })
+                .Ok
+            }
+        }
+    }
+
+    fn Commit(&self) Result<void, StoreError> {
+        const previous = replace self.backup with .None
+        match previous {
+            Some(snapshot): {
+                discard snapshot
+                .Ok
+            }
+            None: .Err(.NoTransaction)
+        }
+    }
+
+    fn Rollback(&self) Result<void, StoreError> {
+        const previous = replace self.backup with .None
+        match previous {
+            Some(snapshot): {
+                const memoryBackup { rows sequences } = snapshot
+                self.rows = rows
+                self.sequences = sequences
+                .Ok
+            }
+            None: .Err(.NoTransaction)
+        }
+    }
+
+    fn take(&self, table String, key Value) Option<storedRow> {
+        var kept = collections.NewList<storedRow>()
+        var found Option<storedRow> = .None
+        while !self.rows.IsEmpty() {
+            match self.rows.PopFront() {
+                Some(entry): {
+                    if entry.table == table && entry.key.Equals(key) {
+                        found = .Some($entry)
+                        break
+                    }
+                    kept.PushFront($entry)
+                }
+                None: {}
+            }
+        }
+        self.restore(&kept)
+        found
+    }
+
+    fn restore(&self, &kept collections.List<storedRow>) void {
+        while !kept.IsEmpty() {
+            match kept.PopFront() {
+                Some(entry): self.rows.PushFront($entry)
+                None: {}
+            }
+        }
+    }
+}
+
+fn NewMemory() own Memory {
+    own Memory { rows = collections.NewList<storedRow>() sequences = NewRow() }
+}

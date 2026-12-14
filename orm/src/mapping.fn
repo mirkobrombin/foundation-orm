@@ -1,0 +1,60 @@
+package orm
+
+enum MappingError {
+    MissingColumn(String)
+    InvalidColumn(String)
+}
+
+contract Mapper<T> {
+    fn Table(self) String
+    fn Encode(self, $entity T) Row
+    fn Decode(self, $row Row) Result<T, MappingError>
+}
+
+enum ReadError {
+    Store(StoreError)
+    Mapping(MappingError)
+}
+
+fn FindEntity<T>(
+    &provider Provider,
+    mapper Mapper<T>,
+    $key Value
+) Result<Option<T>, ReadError> {
+    const row = provider.Find(mapper.Table(), $key) else failure { return .Err(.Store(failure)) }
+    match row {
+        None: .Ok(.None)
+        Some(found): {
+            const entity = mapper.Decode($found) else failure { return .Err(.Mapping(failure)) }
+            .Ok(.Some($entity))
+        }
+    }
+}
+
+fn AddEntity<T>(mapper Mapper<T>, $key Value, $entity T) Entry {
+    Add($key, mapper.Encode($entity))
+}
+
+fn FindEntry(
+    &provider Provider,
+    table String,
+    $key Value
+) Result<Option<Entry>, StoreError> {
+    const row = provider.Find(table, key.Copy()) else failure { return .Err(failure) }
+    match row {
+        None: .Ok(.None)
+        Some(found): .Ok(.Some(Attach($key, $found)))
+    }
+}
+
+fn EditEntity<T>(
+    &entry Entry,
+    mapper Mapper<T>,
+    editor fn(&T) void
+) Result<void, MappingError> {
+    const decoded = mapper.Decode(entry.Entity.Copy()) else failure { return .Err(failure) }
+    var entity = decoded
+    editor(&entity)
+    entry.Entity = mapper.Encode($entity)
+    .Ok
+}

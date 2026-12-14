@@ -1,0 +1,46 @@
+package orm
+
+test "joined aggregate SELECT preserves clause and argument order" {
+    var query = SelectFrom("users")
+    query.Select(Selection { Field = ColumnRef { Table = "users" Column = "name" } })
+    query.Select(Selection {
+        Field = ColumnRef { Table = "orders" Column = "id" }
+        Function = .Count
+        Alias = "orders_total"
+    })
+    query.Join(Join {
+        Table = "orders"
+        Kind = .Left
+        On = CompareColumns(
+            ColumnRef { Table = "users" Column = "id" },
+            .Equal,
+            ColumnRef { Table = "orders" Column = "user_id" }
+        )
+    })
+    query.Where(Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 18))))
+    query.GroupBy(ColumnRef { Table = "users" Column = "name" })
+    query.Having(CompareAggregate(
+            .Count, ColumnRef { Table = "orders" Column = "id" }, .GreaterOrEqual,
+            Value { Kind = .Integer Integer = 2 }
+        ))
+    query.OrderBy(Sort { Field = ColumnRef { Column = "orders_total" } Descending = true })
+    query.Page = Page { Limit = 5 Offset = 1 }
+    const result = CompileSelect(.PostgreSQL, $query)
+    const expected = "SELECT \"users\".\"name\", COUNT(\"orders\".\"id\") AS \"orders_total\"" +
+        " FROM \"users\" LEFT JOIN \"orders\" ON \"users\".\"id\" = \"orders\".\"user_id\"" +
+        " WHERE \"age\" > $1 GROUP BY \"users\".\"name\" HAVING COUNT(\"orders\".\"id\") >= $2" +
+        " ORDER BY \"orders_total\" DESC LIMIT 5 OFFSET 1"
+    expect(result.Text == expected && result.Parameters.Len() == 2)
+}
+
+test "SQL Server uses TOP and OFFSET FETCH for their respective query plans" {
+    var top = SelectFrom("users")
+    top.Page = Page { Limit = 2 }
+    const first = CompileSelect(.SQLServer, $top)
+    expect(first.Text == "SELECT TOP 2 * FROM [users]")
+    var page = SelectFrom("users")
+    page.Page = Page { Limit = 2 Offset = 3 }
+    page.OrderBy(Sort { Field = ColumnRef { Column = "id" } })
+    const last = CompileSelect(.SQLServer, $page)
+    expect(last.Text == "SELECT * FROM [users] ORDER BY [id] ASC OFFSET 3 ROWS FETCH NEXT 2 ROWS ONLY")
+}

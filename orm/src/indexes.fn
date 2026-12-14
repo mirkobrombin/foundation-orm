@@ -1,0 +1,132 @@
+package orm
+
+import std.collections
+import std.text
+
+struct IndexMember {
+    Name String
+    Column String
+    Position u64
+    Unique bool = false
+
+    fn Copy(self) IndexMember {
+        IndexMember {
+            Name = text.Copy(self.Name)
+            Column = text.Copy(self.Column)
+            Position = self.Position
+            Unique = self.Unique
+        }
+    }
+}
+
+struct IndexDef {
+    Name String
+    Unique bool
+    Members own collections.List<IndexMember>
+}
+
+enum IndexOp {
+    CreateIndex(IndexDef)
+    DropIndex(String)
+}
+
+enum IndexError {
+    DuplicateColumn
+    DuplicatePosition
+    MixedUniqueness
+}
+
+fn ValidateIndexes(members [IndexMember]) Result<void, IndexError> {
+    var index usize = 0
+    while index < len(members) {
+        var other = index + 1
+        while other < len(members) {
+            if members[index].Name == members[other].Name {
+                if members[index].Column == members[other].Column return .Err(.DuplicateColumn)
+                if members[index].Position == members[other].Position return .Err(.DuplicatePosition)
+                if members[index].Unique != members[other].Unique return .Err(.MixedUniqueness)
+            }
+            other += 1
+        }
+        index += 1
+    }
+    .Ok
+}
+
+fn DiffIndexes(current [IndexMember], target [IndexMember]) Result<own collections.List<IndexOp>, IndexError> {
+    ValidateIndexes(target) else failure { return .Err(failure) }
+    var operations = collections.NewList<IndexOp>()
+    var index = len(target)
+    while index > 0 {
+        index -= 1
+        const name = text.Copy(target[index].Name)
+        if firstMember(target, name) == index && !sameIndex(current, target, name) {
+            operations.PushFront(.CreateIndex(indexDefinition(target, name, target[index].Unique)))
+        }
+    }
+    index = len(current)
+    while index > 0 {
+        index -= 1
+        const name = text.Copy(current[index].Name)
+        if firstMember(current, name) == index && !sameIndex(current, target, name) {
+            operations.PushFront(.DropIndex($name))
+        }
+    }
+    .Ok($operations)
+}
+
+fn firstMember(members [IndexMember], name String) usize {
+    var index usize = 0
+    while index < len(members) {
+        if members[index].Name == name return index
+        index += 1
+    }
+    index
+}
+
+fn sameIndex(current [IndexMember], target [IndexMember], name String) bool {
+    allMembersPresent(current, target, name) && allMembersPresent(target, current, name)
+}
+
+fn allMembersPresent(source [IndexMember], target [IndexMember], name String) bool {
+    var index usize = 0
+    while index < len(source) {
+        if source[index].Name == name && !hasMember(target, source[index]) return false
+        index += 1
+    }
+    true
+}
+
+fn hasMember(members [IndexMember], sought IndexMember) bool {
+    var index usize = 0
+    while index < len(members) {
+        if members[index].Name == sought.Name && members[index].Column == sought.Column &&
+            members[index].Position == sought.Position && members[index].Unique == sought.Unique {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+fn indexDefinition(members [IndexMember], name String, unique bool) IndexDef {
+    var selected = collections.NewList<IndexMember>()
+    var index usize = 0
+    while index < len(members) {
+        if members[index].Name == name {
+            selected.PushFront(members[index].Copy())
+        }
+        index += 1
+    }
+    IndexDef {
+        Name = text.Copy(name)
+        Unique = unique
+        Members = collections.Sort($selected, comparePosition)
+    }
+}
+
+fn comparePosition(left IndexMember, right IndexMember) i32 {
+    if left.Position < right.Position return -1
+    if left.Position > right.Position return 1
+    0
+}

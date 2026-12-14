@@ -1,0 +1,65 @@
+package orm.sqlite
+
+import orm
+import std.collections
+import std.text
+
+methods Provider {
+    fn BeginMigration(&self) Result<void, orm.MigrationError> {
+        if self.transaction return .Err(.BeginFailed)
+        self.Schema("BEGIN IMMEDIATE") else failure { return .Err(.BeginFailed) }
+        self.transaction = true
+        const sql = "CREATE TABLE IF NOT EXISTS \"_wormhole_migrations_history\" (" +
+            "\"migration_id\" TEXT PRIMARY KEY, \"applied_at\" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        self.Schema(sql) else failure {
+            self.RollbackMigration()
+            return .Err(.HistoryFailed)
+        }
+        .Ok
+    }
+
+    fn HasMigration(&self, id String) Result<bool, orm.MigrationError> {
+        const sql = "SELECT \"migration_id\" FROM \"_wormhole_migrations_history\" WHERE \"migration_id\" = ?"
+        var parameters = collections.NewList<orm.Value>()
+        parameters.PushFront(orm.Value { Kind = .Text Text = text.Copy(id) })
+        const result = self.read("_wormhole_migrations_history", sql, $parameters) else failure {
+            return .Err(.HistoryFailed)
+        }
+        .Ok(!result.IsEmpty())
+    }
+
+    fn ApplyTable(&self, $migration orm.TableMigration) Result<void, orm.MigrationError> {
+        if !self.transaction return .Err(.ApplyFailed)
+        const compiled = orm.CompileMigration(.SQLite, $migration) else failure { return .Err(.ApplyFailed) }
+        var statements = compiled
+        while !statements.IsEmpty() {
+            match statements.PopFront() {
+                Some(sql): {
+                    self.Schema(sql) else failure { return .Err(.ApplyFailed) }
+                }
+                None: {}
+            }
+        }
+        .Ok
+    }
+
+    fn RecordMigration(&self, id String) Result<void, orm.MigrationError> {
+        if !self.transaction return .Err(.HistoryFailed)
+        const sql = "INSERT INTO \"_wormhole_migrations_history\" (\"migration_id\") VALUES (?)"
+        var parameters = collections.NewList<orm.Value>()
+        parameters.PushFront(orm.Value { Kind = .Text Text = text.Copy(id) })
+        self.run(sql, $parameters) else failure { return .Err(.HistoryFailed) }
+        .Ok
+    }
+
+    fn CommitMigration(&self) Result<void, orm.MigrationError> {
+        self.Commit() else failure { return .Err(.CommitFailed) }
+        .Ok
+    }
+
+    fn RollbackMigration(&self) void {
+        if self.transaction {
+            discard self.Rollback()
+        }
+    }
+}

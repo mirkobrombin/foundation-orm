@@ -1,0 +1,38 @@
+package orm
+
+import std.collections
+
+enum StoreError {
+    DuplicateKey
+    MissingKey
+    TransactionActive
+    NoTransaction
+    KeySpaceExhausted
+    GeneratedKeysUnsupported
+    Native(i32)
+    UnsupportedValue
+    InvalidStatement
+}
+
+contract Provider {
+    fn Execute(&self, table String, &filter Filter, page Page) Result<own collections.List<Row>, StoreError>
+    fn Find(&self, table String, $key Value) Result<Option<Row>, StoreError>
+    fn Insert(&self, $table String, $key Value, $row Row) Result<void, StoreError>
+    fn InsertGenerated(
+        &self,
+        $table String,
+        $column String,
+        $row Row
+    ) Result<Value, StoreError> {
+        discard table
+        discard column
+        discard row
+        .Err(.GeneratedKeysUnsupported)
+    }
+
+    fn Update(&self, table String, $key Value, $changes Row) Result<void, StoreError>
+    fn Delete(&self, table String, $key Value) Result<void, StoreError>
+    fn Begin(&self) Result<void, StoreError>
+    fn Commit(&self) Result<void, StoreError>
+    fn Rollback(&self) Result<void, StoreError>
+}

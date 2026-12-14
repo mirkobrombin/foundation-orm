@@ -1,0 +1,75 @@
+package orm
+
+import std.collections
+
+struct migrationFixture implements MigrationStore {
+    applied bool = false
+    writes u64 = 0
+    pending u64 = 0
+    recorded bool = false
+    fail bool = false
+
+    fn BeginMigration(&self) Result<void, MigrationError> {
+        .Ok
+    }
+
+    fn HasMigration(&self, id String) Result<bool, MigrationError> {
+        discard id
+        .Ok(self.applied)
+    }
+
+    fn ApplyTable(&self, $migration TableMigration) Result<void, MigrationError> {
+        discard migration
+        self.pending += 1
+        .Ok
+    }
+
+    fn RecordMigration(&self, id String) Result<void, MigrationError> {
+        discard id
+        if self.fail return .Err(.HistoryFailed)
+        self.recorded = true
+        .Ok
+    }
+
+    fn CommitMigration(&self) Result<void, MigrationError> {
+        const pending = self.pending
+        self.writes += pending
+        self.pending = 0
+        self.applied = self.recorded
+        .Ok
+    }
+
+    fn RollbackMigration(&self) void {
+        self.pending = 0
+        self.recorded = false
+    }
+}
+
+fn firstMigration() own collections.List<TableMigration> {
+    const empty [0]ColumnDef = []
+    const model = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    var changes = collections.NewList<TableMigration>()
+    changes.PushFront(PlanTable("users", empty, model))
+    changes
+}
+
+test "migration history and operations commit together and repeat as a no-op" {
+    var store = migrationFixture { fail = true }
+    expect(match ApplyMigration(&store, "create_users", firstMigration()) {
+        Err(error): match error { HistoryFailed: true _: false }
+        Ok(applied): false
+    })
+    expect(store.writes == 0 && store.pending == 0 && !store.applied)
+
+    store.fail = false
+    expect(match ApplyMigration(&store, "create_users", firstMigration()) {
+        Ok(applied): applied
+        Err(error): false
+    })
+    expect(store.writes == 1 && store.applied)
+    expect(match ApplyMigration(&store, "create_users", firstMigration()) {
+        Ok(applied): !applied
+        Err(error): false
+    })
+    expect(store.writes == 1)
+}

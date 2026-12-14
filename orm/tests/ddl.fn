@@ -1,0 +1,68 @@
+package orm
+
+fn createIdentityTable() TableMigration {
+    const empty [0]ColumnDef = []
+    const fields = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    PlanTable("users", empty, fields)
+}
+
+test "DDL renders auto-increment and identity syntax per engine" {
+    const sqlite = CompileMigration(.SQLite, createIdentityTable()) else failure { panic("SQLite DDL") }
+    const postgres = CompileMigration(.PostgreSQL, createIdentityTable()) else failure { panic("PostgreSQL DDL") }
+    const mysql = CompileMigration(.MySQL, createIdentityTable()) else failure { panic("MySQL DDL") }
+    const server = CompileMigration(.SQLServer, createIdentityTable()) else failure { panic("SQL Server DDL") }
+    var a = sqlite
+    var b = postgres
+    var c = mysql
+    var d = server
+    expect(match a.PopFront() {
+        Some(sql): sql == "CREATE TABLE IF NOT EXISTS \"users\" (\n  \"id\" INTEGER PRIMARY KEY AUTOINCREMENT\n)"
+        None: false
+    })
+    expect(match b.PopFront() {
+        Some(sql): sql == "CREATE TABLE IF NOT EXISTS \"users\" (\n  \"id\" SERIAL PRIMARY KEY\n)"
+        None: false
+    })
+    expect(match c.PopFront() {
+        Some(sql): sql == "CREATE TABLE IF NOT EXISTS `users` (\n  `id` INTEGER AUTO_INCREMENT PRIMARY KEY\n)"
+        None: false
+    })
+    expect(match d.PopFront() {
+        Some(sql): sql == "CREATE TABLE [users] (\n  [id] INTEGER IDENTITY(1,1) PRIMARY KEY\n)"
+        None: false
+    })
+}
+
+test "DDL drops a replaced index before compiling its column changes" {
+    const before = [ColumnDef { Name = "email" Type = .Text }]
+    const after = [ColumnDef { Name = "handle" Type = .Text }]
+    const oldIndex = [IndexMember { Name = "unique_login" Column = "email" Position = 1 Unique = true }]
+    const newIndex = [IndexMember { Name = "unique_login" Column = "handle" Position = 1 Unique = true }]
+    const plan = PlanIndexedTable("users", before, after, oldIndex, newIndex) else failure {
+        panic("index planning failed")
+    }
+    const result = CompileMigration(.SQLite, $plan) else failure { panic("DDL planning failed") }
+    var sql = result
+    expect(sql.Len() == 4)
+    expect(match sql.PopFront() { Some(text): text == "DROP INDEX IF EXISTS \"unique_login\"" None: false })
+    expect(match sql.PopFront() {
+        Some(text): text == "ALTER TABLE \"users\" ADD COLUMN \"handle\" TEXT NOT NULL"
+        None: false
+    })
+    expect(match sql.PopFront() { Some(text): text == "ALTER TABLE \"users\" DROP COLUMN \"email\"" None: false })
+    expect(match sql.PopFront() {
+        Some(text): text == "CREATE UNIQUE INDEX IF NOT EXISTS \"unique_login\" ON \"users\" (\"handle\")"
+        None: false
+    })
+}
+
+test "PostgreSQL column changes preserve defaults and nullability" {
+    const before = [ColumnDef { Name = "quantity" Type = .Integer Nullable = true }]
+    const after = [ColumnDef { Name = "quantity" Type = .Integer Default = "0" }]
+    const plan = PlanTable("orders", before, after)
+    const result = CompileMigration(.PostgreSQL, $plan) else failure { panic("DDL planning failed") }
+    var sql = result
+    const expected = "ALTER TABLE \"orders\" ALTER COLUMN \"quantity\" TYPE INTEGER," +
+        " ALTER COLUMN \"quantity\" SET NOT NULL, ALTER COLUMN \"quantity\" SET DEFAULT 0"
+    expect(match sql.PopFront() { Some(text): text == expected None: false })
+}

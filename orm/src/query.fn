@@ -1,0 +1,438 @@
+package orm
+
+import std.collections
+import std.text
+
+// A typed column belongs to one entity and accepts values of one type.
+struct Field<T, V> {
+    Column String
+}
+
+enum Comparison {
+    Equal
+    NotEqual
+    Greater
+    GreaterOrEqual
+    Less
+    LessOrEqual
+    IsNull
+    IsNotNull
+    Like
+}
+
+struct Predicate<T, V> {
+    Field Field<T, V>
+    Operator Comparison
+    Value V
+}
+
+fn Eq<T, V>($field Field<T, V>, $value V) Predicate<T, V> {
+    Predicate<T, V> { Field = field Operator = .Equal Value = value }
+}
+
+fn Ne<T, V>($field Field<T, V>, $value V) Predicate<T, V> {
+    Predicate<T, V> { Field = field Operator = .NotEqual Value = value }
+}
+
+fn Gt<T, V>($field Field<T, V>, $value V) Predicate<T, V> {
+    Predicate<T, V> { Field = field Operator = .Greater Value = value }
+}
+
+fn Gte<T, V>($field Field<T, V>, $value V) Predicate<T, V> {
+    Predicate<T, V> { Field = field Operator = .GreaterOrEqual Value = value }
+}
+
+fn Lt<T, V>($field Field<T, V>, $value V) Predicate<T, V> {
+    Predicate<T, V> { Field = field Operator = .Less Value = value }
+}
+
+fn Lte<T, V>($field Field<T, V>, $value V) Predicate<T, V> {
+    Predicate<T, V> { Field = field Operator = .LessOrEqual Value = value }
+}
+
+fn Like<T>($field Field<T, String>, $pattern String) Predicate<T, String> {
+    Predicate<T, String> { Field = field Operator = .Like Value = pattern }
+}
+
+fn Contains<T>($field Field<T, String>, part String) Predicate<T, String> {
+    Like($field, "%" + text.Copy(part) + "%")
+}
+
+fn likeText(value String, pattern String) bool {
+    const startWild = text.StartsWith(pattern, "%")
+    const endWild = text.EndsWith(pattern, "%")
+    const start u64 = if startWild { 1 } else { 0 }
+    var end = text.ByteLen(pattern)
+    if endWild && end > start {
+        end -= 1
+    }
+    const literal = text.Slice(pattern, start, end) else failure { return false }
+    if startWild && endWild return text.Contains(value, literal)
+    if startWild return text.EndsWith(value, literal)
+    if endWild return text.StartsWith(value, literal)
+    value == literal
+}
+
+fn IsNull<T, V>($field Field<T, V>) Condition {
+    const Field { Column } = field
+    Condition { Column = Column Operator = .IsNull Value = Value { Kind = .Null } }
+}
+
+fn IsNotNull<T, V>($field Field<T, V>) Condition {
+    const Field { Column } = field
+    Condition { Column = Column Operator = .IsNotNull Value = Value { Kind = .Null } }
+}
+
+struct Page {
+    Offset u64 = 0
+    Limit u64 = 0
+}
+
+struct Condition {
+    Column String
+    Operator Comparison
+    Value Value
+
+    fn matches(self, &row Row) bool {
+        match row.Get(self.Column) {
+            Some(value): self.compare(value)
+            None: match self.Operator { IsNull: true _: false }
+        }
+    }
+
+    fn compare(self, actual Value) bool {
+        match self.Operator {
+            Equal: actual.Equals(self.Value)
+            NotEqual: !actual.Equals(self.Value)
+            IsNull: match actual.Kind { Null: true _: false }
+            IsNotNull: match actual.Kind { Null: false _: true }
+            Like: match actual.Kind {
+                Text: likeText(actual.Text, self.Value.Text)
+                _: false
+            }
+            Greater: self.ordered(actual)
+            GreaterOrEqual: self.ordered(actual)
+            Less: self.ordered(actual)
+            LessOrEqual: self.ordered(actual)
+        }
+    }
+
+    fn ordered(self, actual Value) bool {
+        match compareValues(actual, self.Value) {
+            Some(order): match self.Operator {
+                Greater: order > 0
+                GreaterOrEqual: order >= 0
+                Less: order < 0
+                LessOrEqual: order <= 0
+                _: false
+            }
+            None: false
+        }
+    }
+}
+
+fn IntegerCondition<T>($predicate Predicate<T, i64>) Condition {
+    const Predicate { Field Operator Value as literal } = predicate
+    const Field { Column } = Field
+    Condition { Column = Column Operator = Operator Value = Value { Kind = .Integer Integer = literal } }
+}
+
+fn TextCondition<T>($predicate Predicate<T, String>) Condition {
+    const Predicate { Field Operator Value as literal } = predicate
+    const Field { Column } = Field
+    Condition { Column = Column Operator = Operator Value = Value { Kind = .Text Text = literal } }
+}
+
+fn BooleanCondition<T>($predicate Predicate<T, bool>) Condition {
+    const Predicate { Field Operator Value as literal } = predicate
+    const Field { Column } = Field
+    Condition { Column = Column Operator = Operator Value = Value { Kind = .Boolean Boolean = literal } }
+}
+
+fn compareValues(left Value, right Value) Option<i32> {
+    match left.Kind {
+        Integer: match right.Kind {
+            Integer: {
+                if left.Integer < right.Integer return .Some(-1)
+                if left.Integer > right.Integer return .Some(1)
+                .Some(0)
+            }
+            _: .None
+        }
+        Text: match right.Kind {
+            Text: .Some(text.Compare(left.Text, right.Text))
+            _: .None
+        }
+        _: .None
+    }
+}
+
+enum Logical {
+    And
+    Or
+}
+
+struct FilterPair {
+    Left own Filter
+    Right own Filter
+    Logic Logical
+
+    fn matches(&self, &row Row) bool {
+        const left = self.Left.Matches(&row)
+        match self.Logic {
+            And: left && self.Right.Matches(&row)
+            Or: left || self.Right.Matches(&row)
+        }
+    }
+}
+
+struct Membership {
+    Column String
+    Values own collections.List<Value>
+    Negated bool = false
+
+    fn matches(&self, &row Row) bool {
+        if self.Negated return false
+        const actual = match row.Get(self.Column) {
+            Some(value): value
+            None: { return false }
+        }
+        var seen = collections.NewList<Value>()
+        var found = false
+        while !self.Values.IsEmpty() {
+            match self.Values.PopFront() {
+                Some(candidate): {
+                    found = actual.Equals(candidate)
+                    seen.PushFront($candidate)
+                    if found break
+                }
+                None: {}
+            }
+        }
+        while !seen.IsEmpty() {
+            match seen.PopFront() {
+                Some(candidate): self.Values.PushFront($candidate)
+                None: {}
+            }
+        }
+        found
+    }
+}
+
+fn Integers<T>($field Field<T, i64>, values [i64]) Membership {
+    const Field { Column } = field
+    var candidates = collections.NewList<Value>()
+    var index = len(values)
+    while index > 0 {
+        index -= 1
+        candidates.PushFront(Value { Kind = .Integer Integer = values[index] })
+    }
+    Membership { Column = Column Values = candidates }
+}
+
+fn Texts<T>($field Field<T, String>, values [String]) Membership {
+    const Field { Column } = field
+    var candidates = collections.NewList<Value>()
+    var index = len(values)
+    while index > 0 {
+        index -= 1
+        candidates.PushFront(Value { Kind = .Text Text = text.Copy(values[index]) })
+    }
+    Membership { Column = Column Values = candidates }
+}
+
+fn Booleans<T>($field Field<T, bool>, values [bool]) Membership {
+    const Field { Column } = field
+    var candidates = collections.NewList<Value>()
+    var index = len(values)
+    while index > 0 {
+        index -= 1
+        candidates.PushFront(Value { Kind = .Boolean Boolean = values[index] })
+    }
+    Membership { Column = Column Values = candidates }
+}
+
+fn In($set Membership) own Filter {
+    own Filter { Node = .Member($set) }
+}
+
+fn NotIn($set Membership) own Filter {
+    var membership = set
+    membership.Negated = true
+    own Filter { Node = .Member($membership) }
+}
+
+struct ColumnRef {
+    Table String = ""
+    Column String
+}
+
+struct ColumnComparison {
+    Left ColumnRef
+    Right ColumnRef
+    Operator Comparison
+}
+
+fn CompareColumns($left ColumnRef, operator Comparison, $right ColumnRef) own Filter {
+    own Filter {
+        Node = .Columns(ColumnComparison { Left = left Right = right Operator = operator })
+    }
+}
+
+struct AggregateComparison {
+    Function Aggregate
+    Field ColumnRef
+    Operator Comparison
+    Value Value
+}
+
+fn CompareAggregate(
+    function Aggregate,
+    $field ColumnRef,
+    operator Comparison,
+    $value Value
+) own Filter {
+    own Filter {
+        Node = .Aggregate(AggregateComparison {
+            Function = function Field = field Operator = operator Value = value
+        })
+    }
+}
+
+enum FilterNode {
+    All
+    Predicate(Condition)
+    Member(Membership)
+    Columns(ColumnComparison)
+    Aggregate(AggregateComparison)
+    Pair(FilterPair)
+}
+
+struct Filter {
+    Node FilterNode
+
+    fn Matches(&self, &row Row) bool {
+        const current = replace self.Node with .All
+        match current {
+            All: true
+            Predicate(condition): {
+                const found = condition.matches(&row)
+                self.Node = .Predicate($condition)
+                found
+            }
+            Aggregate(expression): {
+                self.Node = .Aggregate($expression)
+                false
+            }
+            Columns(columns): {
+                self.Node = .Columns($columns)
+                false
+            }
+            Member(set): {
+                var membership = set
+                const found = membership.matches(&row)
+                self.Node = .Member($membership)
+                found
+            }
+            Pair(pair): {
+                var operands = pair
+                const found = operands.matches(&row)
+                self.Node = .Pair($operands)
+                found
+            }
+        }
+    }
+}
+
+fn All() own Filter {
+    own Filter { Node = .All }
+}
+
+fn Where($condition Condition) own Filter {
+    own Filter { Node = .Predicate($condition) }
+}
+
+fn And($left own Filter, $right own Filter) own Filter {
+    own Filter { Node = .Pair(FilterPair { Left = left Right = right Logic = .And }) }
+}
+
+fn Or($left own Filter, $right own Filter) own Filter {
+    own Filter { Node = .Pair(FilterPair { Left = left Right = right Logic = .Or }) }
+}
+
+methods Filter {
+    fn Copy(&self) own Filter {
+        const node = replace self.Node with .All
+        match node {
+            All: All()
+            Predicate(condition): {
+                const copy = Where(Condition {
+                    Column = text.Copy(condition.Column)
+                    Operator = condition.Operator
+                    Value = condition.Value.Copy()
+                })
+                self.Node = .Predicate($condition)
+                copy
+            }
+            Member(membership): {
+                var set = membership
+                const values = copyValues(&set.Values)
+                const copy = own Filter { Node = .Member(Membership {
+                        Column = text.Copy(set.Column) Values = values Negated = set.Negated
+                    }) }
+                self.Node = .Member($set)
+                copy
+            }
+            Columns(comparison): {
+                const copy = CompareColumns(
+                    copyColumn(comparison.Left), comparison.Operator, copyColumn(comparison.Right)
+                )
+                self.Node = .Columns($comparison)
+                copy
+            }
+            Aggregate(expression): {
+                const copy = CompareAggregate(
+                    expression.Function, copyColumn(expression.Field),
+                    expression.Operator, expression.Value.Copy()
+                )
+                self.Node = .Aggregate($expression)
+                copy
+            }
+            Pair(pair): {
+                var operands = pair
+                const left = operands.Left.Copy()
+                const right = operands.Right.Copy()
+                const copy = own Filter { Node = .Pair(FilterPair {
+                        Left = left Right = right Logic = operands.Logic
+                    }) }
+                self.Node = .Pair($operands)
+                copy
+            }
+        }
+    }
+}
+
+fn copyColumn(column ColumnRef) ColumnRef {
+    ColumnRef { Table = text.Copy(column.Table) Column = text.Copy(column.Column) }
+}
+
+fn copyValues(&source collections.List<Value>) own collections.List<Value> {
+    var reversed = collections.NewList<Value>()
+    while !source.IsEmpty() {
+        match source.PopFront() {
+            Some(value): reversed.PushFront($value)
+            None: {}
+        }
+    }
+    var copy = collections.NewList<Value>()
+    while !reversed.IsEmpty() {
+        match reversed.PopFront() {
+            Some(value): {
+                copy.PushFront(value.Copy())
+                source.PushFront($value)
+            }
+            None: {}
+        }
+    }
+    copy
+}

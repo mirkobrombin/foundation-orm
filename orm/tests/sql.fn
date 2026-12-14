@@ -1,0 +1,37 @@
+package orm
+
+test "SQL dialects quote identifiers and number their placeholders" {
+    expect(SqlIdentifier(.SQLite, "a\"b") == "\"a\"\"b\"")
+    expect(SqlIdentifier(.PostgreSQL, "actor") == "\"actor\"")
+    expect(SqlIdentifier(.MySQL, "actor") == "`actor`")
+    expect(SqlIdentifier(.SQLServer, "a]b") == "[a]]b]")
+    expect(SqlPlaceholder(.SQLite, 3) == "?")
+    expect(SqlPlaceholder(.MySQL, 3) == "?")
+    expect(SqlPlaceholder(.PostgreSQL, 3) == "$3")
+    expect(SqlPlaceholder(.SQLServer, 3) == "@p3")
+}
+
+test "SQL predicates bind nested predicates and IN lists in source order" {
+    const ids [2]i64 = [7, 9]
+    const filter = And(
+        Where(TextCondition(Eq(Field<User, String> { Column = "name" }, "O'Brien"))),
+        NotIn(Integers(Field<User, i64> { Column = "id" }, ids))
+    )
+    const SqlFragment { Text Parameters } = CompileFilter(.PostgreSQL, $filter)
+    expect(Text == "(\"name\" = $1 AND \"id\" NOT IN ($2, $3))")
+    var args = Parameters
+    expect(args.Len() == 3)
+    expect(match args.PopFront() { Some(value): value.Text == "O'Brien" None: false })
+    expect(match args.PopFront() { Some(value): value.Integer == 7 None: false })
+    expect(match args.PopFront() { Some(value): value.Integer == 9 None: false })
+}
+
+test "SQL empty membership keeps the Go null semantics" {
+    const empty [0]i64 = []
+    const included = In(Integers(Field<User, i64> { Column = "id" }, empty))
+    const excluded = NotIn(Integers(Field<User, i64> { Column = "id" }, empty))
+    const add = CompileFilter(.SQLite, $included)
+    const drop = CompileFilter(.SQLite, $excluded)
+    expect(add.Text == "\"id\" = NULL" && add.Parameters.IsEmpty())
+    expect(drop.Text == "\"id\" IS NOT NULL" && drop.Parameters.IsEmpty())
+}

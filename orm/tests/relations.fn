@@ -1,0 +1,37 @@
+package orm
+
+test "belongs-to prefers the navigation member's mapped key" {
+    const fields = [
+        ModelColumn { Member = "ProfileID" Definition = ColumnDef { Name = "profile_fk" Type = .Integer } },
+        ModelColumn { Member = "AccountID" Definition = ColumnDef { Name = "account_fk" Type = .Integer } }
+    ]
+    const relation = ResolveRelation("user", fields, Navigation {
+        Member = "Profile"
+        TargetType = "Account"
+        TargetTable = "account"
+    })
+    expect(match relation.Kind { BelongsTo: true _: false })
+    expect(relation.LocalKey == "profile_fk" && relation.ForeignKey == "id")
+}
+
+test "collection navigations resolve owner and join key conventions" {
+    const fields = [
+        ModelColumn {
+        Member = "ID"
+        Definition = ColumnDef { Name = "pk" Type = .Integer PrimaryKey = true }
+    }
+    ]
+    const orders = ResolveRelation("user", fields, Navigation {
+        Member = "Orders" TargetType = "Order" TargetTable = "order" Many = true OnDelete = .Cascade
+    })
+    expect(match orders.Kind { OneToMany: true _: false })
+    expect(orders.LocalKey == "pk" && orders.ForeignKey == "user_id")
+    expect(match orders.OnDelete { Cascade: true _: false })
+    const teams = ResolveRelation("user", fields, Navigation {
+        Member = "Teams" TargetType = "Team" TargetTable = "team" Many = true
+        JoinTable = "membership" Ref = "login_id"
+    })
+    expect(match teams.Kind { ManyToMany: true _: false })
+    expect(teams.LocalKey == "pk" && teams.JoinLocalKey == "login_id")
+    expect(teams.ForeignKey == "id" && teams.JoinForeignKey == "team_id")
+}

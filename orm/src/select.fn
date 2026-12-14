@@ -1,0 +1,252 @@
+package orm
+
+import std.collections
+import std.format
+import std.text
+
+enum Aggregate {
+    Column
+    Count
+    Sum
+    Avg
+    Min
+    Max
+}
+
+enum JoinKind {
+    Inner
+    Left
+    Right
+    Full
+}
+
+struct Selection {
+    Field ColumnRef
+    Function Aggregate = .Column
+    Alias String = ""
+}
+
+struct Join {
+    Table String
+    Kind JoinKind
+    On own Filter
+}
+
+struct Sort {
+    Field ColumnRef
+    Descending bool = false
+}
+
+struct SelectQuery {
+    Table String
+    Distinct bool = false
+    Page Page = Page {}
+    columns own collections.List<Selection>
+    joins own collections.List<Join>
+    groups own collections.List<ColumnRef>
+    sorts own collections.List<Sort>
+    where Option<own Filter> = .None
+    having Option<own Filter> = .None
+
+    fn Select(&self, $column Selection) void {
+        self.columns.PushFront($column)
+    }
+
+    fn Join(&self, $join Join) void {
+        self.joins.PushFront($join)
+    }
+
+    fn Where(&self, $filter own Filter) void {
+        self.where = .Some($filter)
+    }
+
+    fn GroupBy(&self, $column ColumnRef) void {
+        self.groups.PushFront($column)
+    }
+
+    fn Having(&self, $filter own Filter) void {
+        self.having = .Some($filter)
+    }
+
+    fn OrderBy(&self, $column Sort) void {
+        self.sorts.PushFront($column)
+    }
+}
+
+fn SelectFrom($table String) SelectQuery {
+    SelectQuery {
+        Table = table
+        columns = collections.NewList<Selection>()
+        joins = collections.NewList<Join>()
+        groups = collections.NewList<ColumnRef>()
+        sorts = collections.NewList<Sort>()
+    }
+}
+
+fn CompileSelect(dialect SqlDialect, $query SelectQuery) SqlFragment {
+    const SelectQuery { Table Distinct Page columns joins groups sorts where having } = query
+    const hasOrder = !sorts.IsEmpty()
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const projection = sqlProjection(dialect, inSqlOrder($columns))
+    const prefix = selectPrefix(dialect, Distinct, Page)
+    const source = SqlIdentifier(dialect, Table)
+    const joined = compiler.writeJoins(inSqlOrder($joins))
+    const filtered = compiler.writeClause(" WHERE ", $where)
+    const grouped = sqlGroups(dialect, inSqlOrder($groups))
+    const filteredGroup = compiler.writeClause(" HAVING ", $having)
+    const sorted = sqlSorts(dialect, inSqlOrder($sorts))
+    const page = sqlPage(dialect, Page, hasOrder)
+    compiler.finish(prefix + projection + " FROM " + source + joined + filtered + grouped +
+        filteredGroup + sorted + page)
+}
+
+fn inSqlOrder<T>($values own collections.List<T>) own collections.List<T> {
+    var reversed = values
+    var ordered = collections.NewList<T>()
+    while !reversed.IsEmpty() {
+        match reversed.PopFront() {
+            Some(value): ordered.PushFront($value)
+            None: {}
+        }
+    }
+    ordered
+}
+
+fn selectPrefix(dialect SqlDialect, distinct bool, page Page) String {
+    const prefix = if distinct { "SELECT DISTINCT " } else { "SELECT " }
+    match dialect {
+        SQLServer: {
+            if page.Limit > 0 && page.Offset == 0 return prefix + "TOP " + format.U64(page.Limit) + " "
+            prefix
+        }
+        _: prefix
+    }
+}
+
+fn sqlProjection(dialect SqlDialect, $columns own collections.List<Selection>) String {
+    var remaining = columns
+    if remaining.IsEmpty() return "*"
+    var rendered = ""
+    while !remaining.IsEmpty() {
+        match remaining.PopFront() {
+            Some(item): {
+                const sql = selectionSql(dialect, item)
+                const separator = if rendered == "" { "" } else { ", " }
+                rendered = rendered + separator + sql
+            }
+            None: {}
+        }
+    }
+    rendered
+}
+
+fn selectionSql(dialect SqlDialect, item Selection) String {
+    const expression = aggregateSql(dialect, item.Function, item.Field)
+    if item.Alias == "" return expression
+    expression + " AS " + SqlIdentifier(dialect, item.Alias)
+}
+
+fn aggregateSql(dialect SqlDialect, function Aggregate, column ColumnRef) String {
+    const field = if column.Column == "*" { "*" } else { columnSql(dialect, column) }
+    match function {
+        Column: field
+        Count: "COUNT(" + field + ")"
+        Sum: "SUM(" + field + ")"
+        Avg: "AVG(" + field + ")"
+        Min: "MIN(" + field + ")"
+        Max: "MAX(" + field + ")"
+    }
+}
+
+methods sqlFilterCompiler {
+    fn writeJoins(&self, $joins own collections.List<Join>) String {
+        var remaining = joins
+        var rendered = ""
+        while !remaining.IsEmpty() {
+            match remaining.PopFront() {
+                Some(join): {
+                    const Join { Table Kind On } = join
+                    const keyword = match Kind {
+                        Inner: " INNER JOIN "
+                        Left: " LEFT JOIN "
+                        Right: " RIGHT JOIN "
+                        Full: " FULL JOIN "
+                    }
+                    const condition = self.compile($On)
+                    rendered = rendered + keyword + SqlIdentifier(self.dialect, Table) + " ON " + condition
+                }
+                None: {}
+            }
+        }
+        rendered
+    }
+
+    fn writeClause(&self, keyword String, $filter Option<own Filter>) String {
+        match filter {
+            Some(node): textOfClause(keyword, self.compile($node))
+            None: ""
+        }
+    }
+}
+
+fn textOfClause(keyword String, $body String) String {
+    // All callers pass fixed SQL keywords.
+    text.Copy(keyword) + body
+}
+
+fn sqlGroups(dialect SqlDialect, $groups own collections.List<ColumnRef>) String {
+    var remaining = groups
+    var rendered = ""
+    while !remaining.IsEmpty() {
+        match remaining.PopFront() {
+            Some(column): {
+                const prefix = if rendered == "" { " GROUP BY " } else { ", " }
+                rendered = rendered + prefix + columnSql(dialect, column)
+            }
+            None: {}
+        }
+    }
+    rendered
+}
+
+fn sqlSorts(dialect SqlDialect, $sorts own collections.List<Sort>) String {
+    var remaining = sorts
+    var rendered = ""
+    while !remaining.IsEmpty() {
+        match remaining.PopFront() {
+            Some(sort): {
+                const prefix = if rendered == "" { " ORDER BY " } else { ", " }
+                const direction = if sort.Descending { " DESC" } else { " ASC" }
+                rendered = rendered + prefix + columnSql(dialect, sort.Field) + direction
+            }
+            None: {}
+        }
+    }
+    rendered
+}
+
+fn sqlPage(dialect SqlDialect, page Page, hasOrder bool) String {
+    match dialect {
+        SQLServer: {
+            if page.Offset == 0 return ""
+            const order = if hasOrder { "" } else { " ORDER BY (SELECT NULL)" }
+            const offset = order + " OFFSET " + format.U64(page.Offset) + " ROWS"
+            if page.Limit == 0 return offset
+            offset + " FETCH NEXT " + format.U64(page.Limit) + " ROWS ONLY"
+        }
+        _: {
+            const limit = if page.Limit > 0 { " LIMIT " + format.U64(page.Limit) } else { offsetLimit(dialect, page.Offset) }
+            if page.Offset == 0 return limit
+            limit + " OFFSET " + format.U64(page.Offset)
+        }
+    }
+}
+
+fn offsetLimit(dialect SqlDialect, offset u64) String {
+    if offset == 0 return ""
+    match dialect {
+        SQLite: " LIMIT -1"
+        MySQL: " LIMIT 18446744073709551615"
+        _: ""
+    }
+}

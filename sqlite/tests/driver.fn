@@ -1,0 +1,34 @@
+package orm.sqlite
+
+test "SQLite prepares, binds and reads a typed row" {
+    const connection = Open(":memory:") else failure { panic("cannot open SQLite") }
+    var db = connection
+    const prepared = db.Prepare("SELECT ?1, ?2, ?3") else failure { panic("cannot prepare SQL") }
+    var statement = prepared
+    statement.BindInteger(1, 2953) else failure { panic("cannot bind integer") }
+    statement.BindText(2, "O'Brien") else failure { panic("cannot bind text") }
+    statement.BindNull(3) else failure { panic("cannot bind null") }
+    const first = statement.Step() else failure { panic("cannot read row") }
+    expect(match first { Row: true Done: false })
+    const number = statement.Integer(0) else failure { panic("cannot read integer") }
+    const name = statement.Text(1) else failure { panic("cannot read text") }
+    const empty = statement.Text(2) else failure { panic("cannot read null") }
+    expect(match number { Some(value): value == 2953 None: false })
+    expect(match name { Some(value): value == "O'Brien" None: false })
+    expect(match empty { Some(value): false None: true })
+    const last = statement.Step() else failure { panic("cannot finish query") }
+    expect(match last { Row: false Done: true })
+    expect(match statement.Integer(0) {
+        Ok(value): false
+        Err(error): match error { NoRow: true _: false }
+    })
+}
+
+test "SQLite refuses multiple statements in one prepared input" {
+    const connection = Open(":memory:") else failure { panic("cannot open SQLite") }
+    var db = connection
+    expect(match db.Prepare("SELECT 1; SELECT 2") {
+        Ok(statement): false
+        Err(error): match error { MultipleStatements: true _: false }
+    })
+}

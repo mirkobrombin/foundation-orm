@@ -1,0 +1,282 @@
+package orm.sqlite
+
+import orm
+import std.collections
+import std.format
+import std.text
+
+struct Provider implements orm.Provider, orm.MigrationStore {
+    connection own Connection
+    primaryKeys orm.Row
+    booleans orm.Row
+    transaction bool = false
+
+    fn PrimaryKey(&self, $table String, $column String) void {
+        self.primaryKeys.Set($table, orm.Value { Kind = .Text Text = column })
+    }
+
+    fn BooleanColumn(&self, table String, column String) void {
+        self.booleans.Set(columnKey(table, column), orm.Value { Kind = .Boolean Boolean = true })
+    }
+
+    // Executes one trusted schema statement. ORM values are bound by the CRUD methods.
+    fn Schema(&self, statement String) Result<void, orm.StoreError> {
+        self.run(statement, collections.NewList<orm.Value>())
+    }
+
+    fn Execute(
+        &self, table String, &filter orm.Filter, page orm.Page
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const orm.SqlFragment { Text Parameters } = orm.CompileFilter(.SQLite, filter.Copy())
+        const sql = "SELECT * FROM " + orm.SqlIdentifier(.SQLite, table) + " WHERE " + Text + paging(page)
+        self.read(table, sql, $Parameters)
+    }
+
+    fn Find(&self, table String, $key orm.Value) Result<Option<orm.Row>, orm.StoreError> {
+        const primary = self.keyColumn(table)
+        const sql = "SELECT * FROM " + orm.SqlIdentifier(.SQLite, table) +
+            " WHERE " + orm.SqlIdentifier(.SQLite, primary) + " = ?"
+        var parameters = collections.NewList<orm.Value>()
+        parameters.PushFront($key)
+        const found = self.read(table, sql, $parameters) else failure { return .Err(failure) }
+        var rows = found
+        .Ok(rows.PopFront())
+    }
+
+    fn Insert(&self, $table String, $key orm.Value, $row orm.Row) Result<void, orm.StoreError> {
+        var entity = row
+        entity.Set(self.keyColumn(table), $key)
+        self.insertRow(table, $entity)
+    }
+
+    fn InsertGenerated(
+        &self, $table String, $column String, $row orm.Row
+    ) Result<orm.Value, orm.StoreError> {
+        var entity = row
+        entity.Set($column, orm.Value { Kind = .Null })
+        self.insertRow(table, $entity) else failure { return .Err(failure) }
+        .Ok(orm.Value { Kind = .Integer Integer = self.connection.LastInsertId() })
+    }
+
+    fn Update(
+        &self, table String, $key orm.Value, $changes orm.Row
+    ) Result<void, orm.StoreError> {
+        if changes.IsEmpty() return .Ok
+        var cells = orm.TakeCells($changes)
+        var parameters = collections.NewList<orm.Value>()
+        var assignments = ""
+        var separator = ""
+        while !cells.IsEmpty() {
+            match cells.PopFront() {
+                Some(cell): {
+                    const orm.Cell { Column Value } = cell
+                    assignments = assignments + text.Copy(separator) + orm.SqlIdentifier(.SQLite, Column) + " = ?"
+                    parameters.PushFront($Value)
+                    separator = ", "
+                }
+                None: {}
+            }
+        }
+        const primary = self.keyColumn(table)
+        const sql = "UPDATE " + orm.SqlIdentifier(.SQLite, table) + " SET " + assignments +
+            " WHERE " + orm.SqlIdentifier(.SQLite, primary) + " = ?"
+        parameters.PushFront($key)
+        self.run(sql, inOrder($parameters)) else failure { return .Err(failure) }
+        if self.connection.Changes() == 0 return .Err(.MissingKey)
+        .Ok
+    }
+
+    fn Delete(&self, table String, $key orm.Value) Result<void, orm.StoreError> {
+        const primary = self.keyColumn(table)
+        const sql = "DELETE FROM " + orm.SqlIdentifier(.SQLite, table) +
+            " WHERE " + orm.SqlIdentifier(.SQLite, primary) + " = ?"
+        var parameters = collections.NewList<orm.Value>()
+        parameters.PushFront($key)
+        self.run(sql, $parameters) else failure { return .Err(failure) }
+        if self.connection.Changes() == 0 return .Err(.MissingKey)
+        .Ok
+    }
+
+    fn Begin(&self) Result<void, orm.StoreError> {
+        if self.transaction return .Err(.TransactionActive)
+        self.Schema("BEGIN") else failure { return .Err(failure) }
+        self.transaction = true
+        .Ok
+    }
+
+    fn Commit(&self) Result<void, orm.StoreError> {
+        if !self.transaction return .Err(.NoTransaction)
+        self.Schema("COMMIT") else failure { return .Err(failure) }
+        self.transaction = false
+        .Ok
+    }
+
+    fn Rollback(&self) Result<void, orm.StoreError> {
+        if !self.transaction return .Err(.NoTransaction)
+        self.Schema("ROLLBACK") else failure { return .Err(failure) }
+        self.transaction = false
+        .Ok
+    }
+
+    fn keyColumn(&self, table String) String {
+        match self.primaryKeys.Get(table) {
+            Some(value): text.Copy(value.Text)
+            None: "id"
+        }
+    }
+
+    fn insertRow(&self, table String, $row orm.Row) Result<void, orm.StoreError> {
+        const source = orm.SqlIdentifier(.SQLite, table)
+        if row.IsEmpty() {
+            return self.Schema("INSERT INTO " + source + " DEFAULT VALUES")
+        }
+        var cells = orm.TakeCells($row)
+        var parameters = collections.NewList<orm.Value>()
+        var columns = ""
+        var marks = ""
+        var separator = ""
+        while !cells.IsEmpty() {
+            match cells.PopFront() {
+                Some(cell): {
+                    const orm.Cell { Column Value } = cell
+                    columns = columns + text.Copy(separator) + orm.SqlIdentifier(.SQLite, Column)
+                    marks = marks + text.Copy(separator) + "?"
+                    parameters.PushFront($Value)
+                    separator = ", "
+                }
+                None: {}
+            }
+        }
+        const sql = "INSERT INTO " + source + " (" + columns + ") VALUES (" + marks + ")"
+        self.run(sql, inOrder($parameters))
+    }
+
+    fn run(&self, sql String, $parameters own collections.List<orm.Value>) Result<void, orm.StoreError> {
+        const prepared = self.connection.Prepare(sql) else failure { return .Err(storeError(failure)) }
+        var statement = prepared
+        bindParameters(&statement, $parameters) else failure { return .Err(failure) }
+        const step = statement.Step() else failure { return .Err(storeError(failure)) }
+        match step {
+            Done: .Ok
+            Row: .Err(.InvalidStatement)
+        }
+    }
+
+    fn read(
+        &self, table String, sql String, $parameters own collections.List<orm.Value>
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const prepared = self.connection.Prepare(sql) else failure { return .Err(storeError(failure)) }
+        var statement = prepared
+        bindParameters(&statement, $parameters) else failure { return .Err(failure) }
+        var results = collections.NewList<orm.Row>()
+        while true {
+            const step = statement.Step() else failure { return .Err(storeError(failure)) }
+            match step {
+                Done: { return .Ok(inOrder($results)) }
+                Row: {
+                    const row = self.readRow(table, statement) else failure { return .Err(failure) }
+                    results.PushFront($row)
+                }
+            }
+        }
+        .Ok($results)
+    }
+
+    fn readRow(&self, table String, statement Statement) Result<orm.Row, orm.StoreError> {
+        var row = orm.NewRow()
+        var index i32 = 0
+        while index < statement.ColumnCount() {
+            const name = statement.ColumnName(index) else failure { return .Err(storeError(failure)) }
+            const asBoolean = match self.booleans.Get(columnKey(table, name)) { Some(value): true None: false }
+            const value = readValue(statement, index, asBoolean) else failure { return .Err(failure) }
+            row.Set($name, $value)
+            index += 1
+        }
+        .Ok($row)
+    }
+}
+
+fn OpenProvider(path String) Result<own Provider, orm.StoreError> {
+    const connection = Open(path) else failure { return .Err(storeError(failure)) }
+    .Ok(own Provider { connection = connection primaryKeys = orm.NewRow() booleans = orm.NewRow() })
+}
+
+fn bindParameters(
+    &statement Statement, $parameters own collections.List<orm.Value>
+) Result<void, orm.StoreError> {
+    var arguments = parameters
+    var index i32 = 1
+    while !arguments.IsEmpty() {
+        match arguments.PopFront() {
+            Some(value): {
+                const bound = match value.Kind {
+                    Null: statement.BindNull(index)
+                    Integer: statement.BindInteger(index, value.Integer)
+                    Text: statement.BindText(index, value.Text)
+                    Boolean: statement.BindInteger(index, if value.Boolean { 1 } else { 0 })
+                }
+                match bound {
+                    Ok: {}
+                    Err(error): { return .Err(storeError(error)) }
+                }
+            }
+            None: {}
+        }
+        index += 1
+    }
+    .Ok
+}
+
+fn readValue(statement Statement, index i32, asBoolean bool) Result<orm.Value, orm.StoreError> {
+    const kind = statement.ColumnType(index) else failure { return .Err(storeError(failure)) }
+    if kind == 5 return .Ok(orm.Value { Kind = .Null })
+    if kind == 1 {
+        const number = statement.Integer(index) else failure { return .Err(storeError(failure)) }
+        return match number {
+            Some(value): {
+                if asBoolean return .Ok(orm.Value { Kind = .Boolean Boolean = value != 0 })
+                .Ok(orm.Value { Kind = .Integer Integer = value })
+            }
+            None: .Ok(orm.Value { Kind = .Null })
+        }
+    }
+    if kind == 3 {
+        const content = statement.Text(index) else failure { return .Err(storeError(failure)) }
+        return match content {
+            Some(value): .Ok(orm.Value { Kind = .Text Text = value })
+            None: .Ok(orm.Value { Kind = .Null })
+        }
+    }
+    .Err(.UnsupportedValue)
+}
+
+fn storeError(error Error) orm.StoreError {
+    match error {
+        Native(code): .Native(code)
+        _: .InvalidStatement
+    }
+}
+
+fn paging(page orm.Page) String {
+    if page.Limit == 0 && page.Offset == 0 return ""
+    const limit = if page.Limit == 0 { "-1" } else { format.U64(page.Limit) }
+    const sql = " LIMIT " + limit
+    if page.Offset == 0 return sql
+    sql + " OFFSET " + format.U64(page.Offset)
+}
+
+fn columnKey(table String, column String) String {
+    format.U64(text.ByteLen(table)) + ":" + text.Copy(table) + text.Copy(column)
+}
+
+fn inOrder<T>($items own collections.List<T>) own collections.List<T> {
+    var reversed = items
+    var result = collections.NewList<T>()
+    while !reversed.IsEmpty() {
+        match reversed.PopFront() {
+            Some(item): result.PushFront($item)
+            None: {}
+        }
+    }
+    result
+}

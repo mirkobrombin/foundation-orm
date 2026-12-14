@@ -1,0 +1,38 @@
+package orm.sqlite
+
+extern c fn allocate(size usize) *u8 as malloc
+extern c fn release(data *u8) void as free
+
+extern c fn openDatabase(path *const u8, db **void) i32 as sqlite3_open
+extern c fn closeDatabase(db *void) i32 as sqlite3_close_v2
+extern c fn prepareStatement(
+    db *void,
+    sql *const u8,
+    size i32,
+    statement **void,
+    tail **const u8
+) i32 as sqlite3_prepare_v2
+extern c fn finishStatement(statement *void) i32 as sqlite3_finalize
+extern c fn stepStatement(statement *void) i32 as sqlite3_step
+extern c fn resetStatement(statement *void) i32 as sqlite3_reset
+
+extern c fn bindInteger(statement *void, index i32, value i64) i32 as sqlite3_bind_int64
+extern c fn bindNull(statement *void, index i32) i32 as sqlite3_bind_null
+extern c fn bindText(
+    statement *void,
+    index i32,
+    data *const u8,
+    size u64,
+    destroy extern c fn(*u8) void,
+    encoding u8
+) i32 as sqlite3_bind_text64
+extern c fn columnInteger(statement *void, column i32) i64 as sqlite3_column_int64
+extern c fn columnText(statement *void, column i32) *const u8 as sqlite3_column_text
+extern c fn columnBytes(statement *void, column i32) i32 as sqlite3_column_bytes
+extern c fn columnType(statement *void, column i32) i32 as sqlite3_column_type
+extern c fn columnCount(statement *void) i32 as sqlite3_column_count
+
+extern c fn columnName(statement *void, column i32) *const u8 as sqlite3_column_name
+extern c fn cLength(value *const u8) usize as strlen
+extern c fn lastRowId(db *void) i64 as sqlite3_last_insert_rowid
+extern c fn changeCount(db *void) i64 as sqlite3_changes64

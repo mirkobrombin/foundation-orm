@@ -1,0 +1,50 @@
+package orm
+
+import std.text
+
+enum ColumnType {
+    Integer
+    Text
+    Boolean
+    Float
+    Bytes
+}
+
+struct ColumnDef {
+    Name String
+    Type ColumnType
+    PrimaryKey bool = false
+    AutoIncrement bool = false
+    Nullable bool = false
+    Computed bool = false
+    Default String = ""
+
+    fn Copy(self) ColumnDef {
+        ColumnDef {
+            Name = text.Copy(self.Name)
+            Type = self.Type
+            PrimaryKey = self.PrimaryKey
+            AutoIncrement = self.AutoIncrement
+            Nullable = self.Nullable
+            Computed = self.Computed
+            Default = text.Copy(self.Default)
+        }
+    }
+
+    fn SameDefinition(self, other ColumnDef) bool {
+        self.Name == other.Name && columnTypeCode(self.Type) == columnTypeCode(other.Type) &&
+            self.PrimaryKey == other.PrimaryKey && self.AutoIncrement == other.AutoIncrement &&
+            self.Nullable == other.Nullable && self.Computed == other.Computed &&
+            self.Default == other.Default
+    }
+}
+
+fn columnTypeCode(value ColumnType) u64 {
+    match value {
+        Integer: 0
+        Text: 1
+        Boolean: 2
+        Float: 3
+        Bytes: 4
+    }
+}

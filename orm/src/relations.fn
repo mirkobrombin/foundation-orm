@@ -1,0 +1,129 @@
+package orm
+
+import std.text
+
+enum RelationKind {
+    OneToOne
+    BelongsTo
+    OneToMany
+    ManyToMany
+}
+
+enum DeleteAction {
+    Default
+    Cascade
+    SetNull
+    Restrict
+    NoAction
+    SetDefault
+}
+
+struct ModelColumn {
+    Member String
+    Definition ColumnDef
+}
+
+struct Navigation {
+    Member String
+    TargetType String
+    TargetTable String
+    Many bool = false
+    JoinTable String = ""
+    Ref String = ""
+    ForeignKey String = ""
+    OnDelete DeleteAction = .Default
+}
+
+struct Relation {
+    Member String
+    Kind RelationKind
+    TargetTable String
+    LocalKey String
+    ForeignKey String
+    JoinTable String
+    JoinLocalKey String
+    JoinForeignKey String
+    OnDelete DeleteAction
+}
+
+// Resolves navigation against model member names and the owner's stored columns.
+// ownerName is the convention-based name of the owner, before a table override.
+fn ResolveRelation(ownerName String, fields [ModelColumn], $navigation Navigation) Relation {
+    const Navigation {
+        Member TargetType TargetTable Many JoinTable Ref ForeignKey OnDelete
+    } = navigation
+    const ownerKey = primaryKey(fields)
+    const ownerForeignKey = text.Copy(ownerName) + "_id"
+    if Many && JoinTable != "" {
+        const joinLocal = chooseKey(Ref, ownerForeignKey)
+        const targetForeignKey = text.Copy(TargetTable) + "_id"
+        const joinForeign = chooseKey(ForeignKey, targetForeignKey)
+        return Relation {
+            Member = Member
+            Kind = .ManyToMany
+            TargetTable = TargetTable
+            LocalKey = ownerKey
+            ForeignKey = "id"
+            JoinTable = JoinTable
+            JoinLocalKey = joinLocal
+            JoinForeignKey = joinForeign
+            OnDelete = OnDelete
+        }
+    }
+
+    var kind RelationKind = .OneToOne
+    var local = ownerKey
+    var remote = ownerForeignKey
+    if Many {
+        kind = .OneToMany
+    } else {
+        const memberId = text.Copy(Member) + "ID"
+        const targetId = TargetType + "ID"
+        const found = belongsToKey(fields, memberId, targetId)
+        if found != "" {
+            kind = .BelongsTo
+            local = found
+            remote = "id"
+        }
+    }
+    Relation {
+        Member = Member
+        Kind = kind
+        TargetTable = TargetTable
+        LocalKey = chooseKey(Ref, local)
+        ForeignKey = chooseKey(ForeignKey, remote)
+        JoinTable = ""
+        JoinLocalKey = ""
+        JoinForeignKey = ""
+        OnDelete = OnDelete
+    }
+}
+
+fn primaryKey(fields [ModelColumn]) String {
+    var index usize = 0
+    while index < len(fields) {
+        if fields[index].Definition.PrimaryKey return text.Copy(fields[index].Definition.Name)
+        index += 1
+    }
+    "id"
+}
+
+fn fieldColumn(fields [ModelColumn], member String) String {
+    var index usize = 0
+    while index < len(fields) {
+        if fields[index].Member == member return text.Copy(fields[index].Definition.Name)
+        index += 1
+    }
+    ""
+}
+
+fn belongsToKey(fields [ModelColumn], memberId String, targetId String) String {
+    const member = fieldColumn(fields, memberId)
+    if member != "" return member
+    fieldColumn(fields, targetId)
+}
+
+fn chooseKey(explicit String, conventional String) String {
+    if explicit != "" return text.Copy(explicit)
+    text.Copy(conventional)
+}
