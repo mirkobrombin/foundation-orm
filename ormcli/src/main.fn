@@ -9,6 +9,7 @@ import std.text
 
 fn main(args [String]) i32 {
     const usage = "Usage: orm database check <database> <snapshot> [snapshot ...]\n" +
+        "       orm database update <database> <id> <from-snapshot> <to-snapshot>\n" +
         "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n"
     if len(args) == 1 && args[0] == "--help" {
         io.WriteStdoutText(usage) else { return 1 }
@@ -19,6 +20,9 @@ fn main(args [String]) i32 {
     }
     if len(args) == 5 && args[0] == "migrations" && args[1] == "script" {
         return migrationScript(args[2], args[3], args[4])
+    }
+    if len(args) == 6 && args[0] == "database" && args[1] == "update" {
+        return updateDatabase(args[2], args[3], args[4], args[5])
     }
     reportError(usage)
 }

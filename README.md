@@ -77,6 +77,11 @@ Generate SQL for two snapshots of the same table with
 `./orm-bin migrations script sqlite before.json after.json`. The dialect can
 also be `postgres`, `mysql`, or `sqlserver`.
 
+Apply the plan to SQLite with
+`./orm-bin database update app.db 001_add_label before.json after.json`.
+SQLite records the ID in the same transaction as the schema change and skips
+an ID already recorded.
+
 ## Building
 
 Use Foundation 1.4.14. SQLite builds and tests require `libsqlite3`.

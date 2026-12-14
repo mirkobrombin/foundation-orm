@@ -1,0 +1,27 @@
+package ormcli
+
+import orm
+import orm.sqlite
+import std.collections
+import std.io
+import std.text
+
+fn updateDatabase(database String, id String, beforePath String, afterPath String) i32 {
+    if database == "" || id == "" return reportError("A database path and migration ID are required.\n")
+    const plan = loadMigration(beforePath, afterPath) else message { return reportError(message) }
+    const opened = sqlite.OpenProvider(database) else {
+        return reportError("Could not open SQLite database " + text.Copy(database) + ".\n")
+    }
+    var provider = opened
+    provider.Schema("PRAGMA foreign_keys = ON") else {
+        return reportError("Could not enable SQLite foreign keys.\n")
+    }
+    var migrations = collections.NewList<orm.TableMigration>()
+    migrations.PushFront($plan)
+    const applied = orm.ApplyMigration(&provider, id, $migrations) else {
+        return reportError("Could not apply migration " + text.Copy(id) + ".\n")
+    }
+    const message = if applied { "Applied migration " } else { "Already applied migration " }
+    io.WriteStdoutText(message + text.Copy(id) + ".\n") else { return 1 }
+    0
+}

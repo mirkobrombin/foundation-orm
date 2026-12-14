@@ -9,15 +9,7 @@ fn migrationScript(name String, beforePath String, afterPath String) i32 {
         Some(value): value
         None: { return reportError("Unknown SQL dialect " + text.Copy(name) + ".\n") }
     }
-    const before = orm.ReadSnapshot(beforePath, 16777216) else failure {
-        return reportError("Could not read schema snapshot " + text.Copy(beforePath) + ".\n")
-    }
-    const after = orm.ReadSnapshot(afterPath, 16777216) else failure {
-        return reportError("Could not read schema snapshot " + text.Copy(afterPath) + ".\n")
-    }
-    const plan = orm.PlanSnapshotDiff($before, $after) else failure {
-        return reportError("The snapshots must describe the same table.\n")
-    }
+    const plan = loadMigration(beforePath, afterPath) else message { return reportError(message) }
     const compiled = orm.CompileMigration(dialect, $plan) else failure {
         return reportError("Could not render the migration for " + text.Copy(name) + ".\n")
     }
@@ -31,6 +23,19 @@ fn migrationScript(name String, beforePath String, afterPath String) i32 {
         }
     }
     0
+}
+
+fn loadMigration(beforePath String, afterPath String) Result<orm.TableMigration, String> {
+    const before = orm.ReadSnapshot(beforePath, 16777216) else failure {
+        return .Err("Could not read schema snapshot " + text.Copy(beforePath) + ".\n")
+    }
+    const after = orm.ReadSnapshot(afterPath, 16777216) else failure {
+        return .Err("Could not read schema snapshot " + text.Copy(afterPath) + ".\n")
+    }
+    const plan = orm.PlanSnapshotDiff($before, $after) else failure {
+        return .Err("The snapshots must describe the same table.\n")
+    }
+    .Ok($plan)
 }
 
 fn scriptDialect(name String) Option<orm.SqlDialect> {
