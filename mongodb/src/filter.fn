@@ -1,0 +1,108 @@
+package orm.mongodb
+
+import orm
+import std.json
+import std.text
+
+fn documentFilter($filter own orm.Filter, key keyMapping) Result<json.Value, orm.StoreError> {
+    const orm.Filter { Node } = filter
+    match Node {
+        All: .Ok(.Object(json.NewObject()))
+        Predicate(condition): documentPredicate(condition, key)
+        Member(membership): documentMembership($membership, key)
+        Pair(pair): {
+            const orm.FilterPair { Left Right Logic } = pair
+            const left = documentFilter($Left, key) else failure { return .Err(failure) }
+            const right = documentFilter($Right, key) else failure { return .Err(failure) }
+            var children = json.NewArray()
+            children.Add($left)
+            children.Add($right)
+            const operator = match Logic { And: "$and" Or: "$or" }
+            mongoObject(operator, .Array($children))
+        }
+        _: .Err(.UnsupportedQuery)
+    }
+}
+
+fn documentPredicate(condition orm.Condition, key keyMapping) Result<json.Value, orm.StoreError> {
+    if condition.Table != "" return .Err(.UnsupportedQuery)
+    const field = mongoField(condition.Column, key) else failure { return .Err(failure) }
+    const asID = key.ObjectID && field == "_id"
+    const operator = match condition.Operator {
+        Equal: "$eq"
+        NotEqual: "$ne"
+        Greater: "$gt"
+        GreaterOrEqual: "$gte"
+        Less: "$lt"
+        LessOrEqual: "$lte"
+        Like: "$regex"
+        IsNull: "$eq"
+        IsNotNull: "$ne"
+    }
+    const operand = match condition.Operator {
+        IsNull: json.Value.Null
+        IsNotNull: json.Value.Null
+        Like: {
+            match condition.Value.Kind {
+                Text: json.Value.Text(".*" + literalRegex(condition.Value.Text) + ".*")
+                _: { return .Err(.UnsupportedValue) }
+            }
+        }
+        _: {
+            const encoded = documentValue(condition.Value, asID) else failure { return .Err(failure) }
+            encoded
+        }
+    }
+    const predicate = mongoObject(operator, $operand) else failure { return .Err(failure) }
+    mongoObject(field, $predicate)
+}
+
+fn documentMembership($membership orm.Membership, key keyMapping) Result<json.Value, orm.StoreError> {
+    const orm.Membership { Column Table Values Negated } = membership
+    if Table != "" return .Err(.UnsupportedQuery)
+    const field = mongoField(Column, key) else failure { return .Err(failure) }
+    var pending = Values
+    var candidates = json.NewArray()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(value): {
+                const encoded = documentValue(value, key.ObjectID && field == "_id") else failure { return .Err(failure) }
+                candidates.Add($encoded)
+            }
+            None: {}
+        }
+    }
+    const operator = if Negated { "$nin" } else { "$in" }
+    const predicate = mongoObject(operator, .Array($candidates)) else failure { return .Err(failure) }
+    mongoObject(field, $predicate)
+}
+
+fn mongoObject(name String, $value json.Value) Result<json.Value, orm.StoreError> {
+    var object = json.NewObject()
+    setField(&object, name, $value) else failure { return .Err(failure) }
+    .Ok(.Object($object))
+}
+
+fn literalRegex(value String) String {
+    var prefix = ""
+    var start u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(value)
+    while index < length {
+        const byte = text.ByteAt(value, index) else { return text.Copy(value) }
+        if regexMeta(byte) {
+            const consumed = text.Slice(value, start, index) else { return text.Copy(value) }
+            prefix = prefix + consumed + "\\"
+            start = index
+        }
+        index += 1
+    }
+    const rest = text.Slice(value, start, length) else { return text.Copy(value) }
+    prefix + rest
+}
+
+fn regexMeta(byte u64) bool {
+    byte == 36 || byte == 40 || byte == 41 || byte == 42 || byte == 43 || byte == 46 ||
+        byte == 63 || byte == 91 || byte == 92 || byte == 93 || byte == 94 || byte == 123 ||
+        byte == 124 || byte == 125
+}

@@ -14,16 +14,6 @@ jobs:
   mongodb:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    services:
-      mongo:
-        image: mongo:7
-        ports:
-          - 27017/tcp
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'quit(db.runCommand({ping:1}).ok ? 0 : 1)'"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -32,6 +22,24 @@ jobs:
         with:
           foundation-version: 1.4.14
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmongoc-dev libbson-dev
+      - name: Start MongoDB replica set
+        run: |
+          docker run --detach --rm --name orm-mongo -p 127.0.0.1::27017 mongo:7 --replSet orm --bind_ip_all
+          for attempt in {1..30}; do
+            if docker exec orm-mongo mongosh --quiet --eval 'quit(db.runCommand({ping:1}).ok ? 0 : 1)'; then break; fi
+            sleep 2
+          done
+          docker exec orm-mongo mongosh --quiet --eval 'rs.initiate({_id:"orm",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for attempt in {1..30}; do
+            if docker exec orm-mongo mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then
+              endpoint=$(docker port orm-mongo 27017/tcp)
+              echo "ORM_MONGODB_TEST_URI=mongodb://$endpoint/orm?directConnection=true&replicaSet=orm&serverSelectionTimeoutMS=5000" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs orm-mongo
+          exit 1
       - run: foundationc test mongodb
-        env:
-          ORM_MONGODB_TEST_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports[27017] }}/orm?serverSelectionTimeoutMS=5000
+      - run: docker rm -f orm-mongo
+        if: always()

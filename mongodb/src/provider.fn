@@ -1,0 +1,220 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.format
+import std.json
+import std.text
+
+struct Provider implements orm.Provider {
+    client own Client
+    database String
+    keys orm.Row
+    active Option<own session> = .None
+
+    fn drop(&self) void {
+        // End the session before the enclosing value drops the client.
+        discard replace self.active with .None
+    }
+
+    fn PrimaryKey(&self, $table String, $column String, objectID bool) void {
+        self.keys.Set($table, orm.Value { Kind = .Text Text = column Boolean = objectID })
+    }
+
+    fn Execute(
+        &self, table String, &filter orm.Filter, page orm.Page
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const key = self.keyFor(table)
+        const predicate = documentFilter(filter.Copy(), key) else failure { return .Err(failure) }
+        self.read(table, $predicate, page, key)
+    }
+
+    fn Find(&self, table String, $id orm.Value) Result<Option<orm.Row>, orm.StoreError> {
+        const key = self.keyFor(table)
+        const selector = keyFilter(id, key) else failure { return .Err(failure) }
+        const found = self.read(table, $selector, orm.Page { Limit = 1 }, key) else failure { return .Err(failure) }
+        var rows = found
+        .Ok(rows.PopFront())
+    }
+
+    fn Insert(&self, $table String, $id orm.Value, $row orm.Row) Result<void, orm.StoreError> {
+        const key = self.keyFor(table)
+        self.insertRow(table, key, $id, $row)
+    }
+
+    fn InsertGenerated(
+        &self, $table String, $column String, $row orm.Row
+    ) Result<orm.Value, orm.StoreError> {
+        if column == "" return .Err(.MissingKey)
+        const code = freshObjectID() else failure { return .Err(storeError(failure)) }
+        const key = keyMapping { Column = text.Copy(column) ObjectID = true }
+        const value = orm.Value { Kind = .Text Text = code }
+        self.insertRow(table, key, value.Copy(), $row) else failure { return .Err(failure) }
+        self.PrimaryKey($table, $column, true)
+        .Ok($value)
+    }
+
+    fn Update(&self, table String, $id orm.Value, $changes orm.Row) Result<void, orm.StoreError> {
+        if changes.IsEmpty() return .Ok
+        const key = self.keyFor(table)
+        const selector = keyFilter(id, key) else failure { return .Err(failure) }
+        const filter = renderDocument($selector) else failure { return .Err(failure) }
+        const values = rowDocument($changes, key) else failure { return .Err(failure) }
+        const patch = mongoObject("$set", $values) else failure { return .Err(failure) }
+        const data = renderDocument($patch) else failure { return .Err(failure) }
+        const session = self.sessionPointer()
+        self.client.update(self.database, table, filter, data, session) else failure {
+            return .Err(storeError(failure))
+        }
+        .Ok
+    }
+
+    fn Delete(&self, table String, $id orm.Value) Result<void, orm.StoreError> {
+        const key = self.keyFor(table)
+        const selector = keyFilter(id, key) else failure { return .Err(failure) }
+        const filter = renderDocument($selector) else failure { return .Err(failure) }
+        const session = self.sessionPointer()
+        self.client.delete(self.database, table, filter, session) else failure { return .Err(storeError(failure)) }
+        .Ok
+    }
+
+    fn Begin(&self) Result<void, orm.StoreError> {
+        match replace self.active with .None {
+            Some(existing): {
+                self.active = .Some($existing)
+                return .Err(.TransactionActive)
+            }
+            None: {}
+        }
+        const opened = self.client.newSession() else failure { return .Err(storeError(failure)) }
+        self.active = .Some($opened)
+        .Ok
+    }
+
+    fn Commit(&self) Result<void, orm.StoreError> {
+        self.end(true)
+    }
+
+    fn Rollback(&self) Result<void, orm.StoreError> {
+        self.end(false)
+    }
+}
+
+fn OpenProvider(uri String, $database String) Result<own Provider, orm.StoreError> {
+    if database == "" return .Err(.InvalidStatement)
+    const client = Open(uri) else failure { return .Err(storeError(failure)) }
+    .Ok(own Provider { client = client database = database keys = orm.NewRow() })
+}
+
+methods Provider {
+    fn insertRow(&self, table String, key keyMapping, $id orm.Value, $row orm.Row) Result<void, orm.StoreError> {
+        match id.Kind { Null: { return .Err(.MissingKey) } _: {} }
+        var data = row
+        data.Set(text.Copy(key.Column), $id)
+        const document = rowDocument($data, key) else failure { return .Err(failure) }
+        const source = renderDocument($document) else failure { return .Err(failure) }
+        const session = self.sessionPointer()
+        self.client.insert(self.database, table, source, session) else failure { return .Err(storeError(failure)) }
+        .Ok
+    }
+
+    fn read(
+        &self, table String, $predicate json.Value, page orm.Page, key keyMapping
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const filter = renderDocument($predicate) else failure { return .Err(failure) }
+        const options = findOptions(page) else failure { return .Err(failure) }
+        const session = self.sessionPointer()
+        var rows = collections.NewList<orm.Row>()
+        var decoding Option<orm.StoreError> = .None
+        const mapping = keyMapping { Column = text.Copy(key.Column) ObjectID = key.ObjectID }
+        self.client.find(self.database, table, filter, options, session,
+            fn($document json.Value) Result<bool, Error> capture(&rows, &decoding, mapping) {
+                const row = fromDocument($document, mapping) else failure {
+                    decoding = .Some(failure)
+                    return .Ok(false)
+                }
+                rows.PushFront($row)
+                .Ok(true)
+            }) else failure { return .Err(storeError(failure)) }
+        match decoding {
+            Some(failure): { return .Err(failure) }
+            None: {}
+        }
+        .Ok(documentOrder($rows))
+    }
+
+    fn keyFor(&self, table String) keyMapping {
+        match self.keys.Get(table) {
+            Some(value): keyMapping { Column = text.Copy(value.Text) ObjectID = value.Boolean }
+            None: keyMapping { Column = "id" }
+        }
+    }
+
+    fn sessionPointer(&self) *void {
+        match replace self.active with .None {
+            Some(current): {
+                const handle = current.handle
+                self.active = .Some($current)
+                handle
+            }
+            None: {
+                // SAFETY: null selects the driver's normal implicit session.
+                unsafe { return null<*void>() }
+            }
+        }
+    }
+
+    fn end(&self, commit bool) Result<void, orm.StoreError> {
+        match replace self.active with .None {
+            Some(current): {
+                var session = current
+                session.finish(commit) else failure {
+                    self.active = .Some($session)
+                    return .Err(storeError(failure))
+                }
+                .Ok
+            }
+            None: .Err(.NoTransaction)
+        }
+    }
+}
+
+fn keyFilter(id orm.Value, key keyMapping) Result<json.Value, orm.StoreError> {
+    match id.Kind { Null: { return .Err(.MissingKey) } _: {} }
+    const value = documentValue(id, key.ObjectID) else failure { return .Err(failure) }
+    const predicate = mongoObject("$eq", $value) else failure { return .Err(failure) }
+    mongoObject("_id", $predicate)
+}
+
+fn findOptions(page orm.Page) Result<String, orm.StoreError> {
+    var options = json.NewObject()
+    if page.Limit > 0 {
+        setField(&options, "limit", .Number(format.U64(page.Limit))) else failure { return .Err(failure) }
+    }
+    if page.Offset > 0 {
+        setField(&options, "skip", .Number(format.U64(page.Offset))) else failure { return .Err(failure) }
+    }
+    renderDocument(.Object($options))
+}
+
+fn documentOrder<T>($values own collections.List<T>) own collections.List<T> {
+    var pending = values
+    var rows = collections.NewList<T>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(value): rows.PushFront($value)
+            None: {}
+        }
+    }
+    rows
+}
+
+fn storeError(error Error) orm.StoreError {
+    match error {
+        InvalidText: .UnsupportedValue
+        InvalidDocument: .InvalidStatement
+        ReadFailed: .Native(-1)
+        WriteFailed: .Native(-2)
+        _: .Native(-3)
+    }
+}

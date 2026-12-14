@@ -1,0 +1,71 @@
+package orm.mongodb
+
+import std.bytes
+
+struct session {
+    handle *void
+    active bool = true
+
+    fn drop(&self) void {
+        // SAFETY: the provider's drop releases this session before the client.
+        unsafe {
+            if self.active {
+                discard rollbackSession(self.handle, null<*void>())
+            }
+            closeSession(self.handle)
+        }
+    }
+
+    fn finish(&self, commit bool) Result<void, Error> {
+        // SAFETY: the session and its client remain live through transaction completion.
+        unsafe {
+            const finished = if commit {
+                commitSession(self.handle, null<*void>(), null<*void>())
+            } else {
+                rollbackSession(self.handle, null<*void>())
+            }
+            if !finished return .Err(.WriteFailed)
+        }
+        self.active = false
+        .Ok
+    }
+}
+
+methods Client {
+    fn newSession(self) Result<own session, Error> {
+        // SAFETY: an opened client outlives the session retained by Provider.
+        unsafe {
+            const handle = startSession(self.handle, null<*const void>(), null<*void>())
+            if isNull(handle) return .Err(.InvalidConnection)
+            if !startTransaction(handle, null<*const void>(), null<*void>()) {
+                closeSession(handle)
+                return .Err(.WriteFailed)
+            }
+            return .Ok(own session { handle = handle })
+        }
+    }
+}
+
+fn sessionOptions(source String, session *void) Result<own bsonDocument, Error> {
+    const options = parseDocument(source) else failure { return .Err(failure) }
+    // SAFETY: an active provider owns the session and libmongoc appends to this initialized BSON document.
+    unsafe {
+        if !isNull(session) && !addSession(session, options.handle, null<*void>()) {
+            return .Err(.InvalidDocument)
+        }
+    }
+    .Ok($options)
+}
+
+fn freshObjectID() Result<String, Error> {
+    // SAFETY: bson_oid_t stores 12 bytes and its hexadecimal form takes 24 bytes plus the terminator.
+    unsafe {
+        var id [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        var encoded [25]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        generateOid(addressOf(id[0]), null<*void>())
+        formatOid(addressOf(id[0]), addressOf(encoded[0]))
+        const copied = bytes.CopyFromRaw(addressOf(encoded[0]), 24) else { return .Err(.Allocation) }
+        const result = copied.Text() else { return .Err(.InvalidText) }
+        return .Ok($result)
+    }
+}

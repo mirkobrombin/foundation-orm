@@ -23,11 +23,17 @@ struct Client {
     }
 
     fn Insert(&self, database String, table String, source String) Result<void, Error> {
+        // SAFETY: null selects the driver's normal implicit session.
+        unsafe { return self.insert(database, table, source, null<*void>()) }
+    }
+
+    fn insert(&self, database String, table String, source String, session *void) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const data = parseDocument(source) else failure { return .Err(failure) }
-        // SAFETY: the collection and document owners stay alive through the synchronous write.
+        const options = sessionOptions("{}", session) else failure { return .Err(failure) }
+        // SAFETY: the BSON owners stay alive through the synchronous write.
         unsafe {
-            if !insertDocument(collection.handle, data.handle, null<*const void>(), null<*void>(), null<*void>()) {
+            if !insertDocument(collection.handle, data.handle, options.handle, null<*void>(), null<*void>()) {
                 return .Err(.WriteFailed)
             }
         }
@@ -38,9 +44,17 @@ struct Client {
         &self, database String, table String, filter String, options String,
         visit fn($json.Value) Result<bool, Error>
     ) Result<void, Error> {
+        // SAFETY: null selects the driver's normal implicit session.
+        unsafe { return self.find(database, table, filter, options, null<*void>(), visit) }
+    }
+
+    fn find(
+        &self, database String, table String, filter String, options String, session *void,
+        visit fn($json.Value) Result<bool, Error>
+    ) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const predicate = parseDocument(filter) else failure { return .Err(failure) }
-        const settings = parseDocument(options) else failure { return .Err(failure) }
+        const settings = sessionOptions(options, session) else failure { return .Err(failure) }
         // SAFETY: the client, collection, and BSON query owners stay live until the cursor is released.
         unsafe {
             const handle = findDocuments(collection.handle, predicate.handle, settings.handle, null<*const void>())
@@ -48,6 +62,35 @@ struct Client {
             const documents = own cursor { handle = handle }
             return documents.visit(visit)
         }
+    }
+
+    fn update(&self, database String, table String, filter String, patch String, session *void) Result<void, Error> {
+        const collection = self.collection(database, table) else failure { return .Err(failure) }
+        const predicate = parseDocument(filter) else failure { return .Err(failure) }
+        const changes = parseDocument(patch) else failure { return .Err(failure) }
+        const options = sessionOptions("{}", session) else failure { return .Err(failure) }
+        // SAFETY: the native BSON owners stay alive through this synchronous write.
+        unsafe {
+            if !updateDocument(
+                collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), null<*void>()
+            ) {
+                return .Err(.WriteFailed)
+            }
+        }
+        .Ok
+    }
+
+    fn delete(&self, database String, table String, filter String, session *void) Result<void, Error> {
+        const collection = self.collection(database, table) else failure { return .Err(failure) }
+        const predicate = parseDocument(filter) else failure { return .Err(failure) }
+        const options = sessionOptions("{}", session) else failure { return .Err(failure) }
+        // SAFETY: the native BSON owners stay alive through this synchronous write.
+        unsafe {
+            if !deleteDocument(collection.handle, predicate.handle, options.handle, null<*void>(), null<*void>()) {
+                return .Err(.WriteFailed)
+            }
+        }
+        .Ok
     }
 
     fn collection(self, database String, name String) Result<own collection, Error> {

@@ -1,0 +1,98 @@
+package orm.mongodb
+
+import orm
+import std.env
+import std.text
+
+fn fixtureProvider() own Provider {
+    const configured = env.Get("ORM_MONGODB_TEST_URI") else { panic("cannot read MongoDB fixture URI") }
+    const uri = match configured {
+        Some(value): value
+        None: { panic("set ORM_MONGODB_TEST_URI for the native MongoDB tests") }
+    }
+    const provider = OpenProvider(uri, "orm") else { panic("cannot open MongoDB provider") }
+    provider
+}
+
+fn checkMongoValue(&row orm.Row, column String, expected orm.Value) void {
+    match row.Get(column) {
+        Some(value): expect(value.Equals(expected))
+        None: { panic("MongoDB result omitted expected field") }
+    }
+}
+
+test "MongoDB provider maps CRUD, partial updates, and typed predicates" {
+    var provider = fixtureProvider()
+    provider.PrimaryKey("provider_items", "code", false)
+    const id = orm.Value { Kind = .Integer Integer = 9007199254740993 }
+    var row = orm.NewRow()
+    row.Set("label", orm.Value { Kind = .Text Text = "a.b" })
+    row.Set("data", orm.Value { Kind = .Binary Text = "AP8=" })
+    row.Set("amount", orm.Value { Kind = .Float Float = -12.25 })
+    row.Set("enabled", orm.Value { Kind = .Boolean })
+    row.Set("note", orm.Value { Kind = .Null })
+    provider.Insert("provider_items", id.Copy(), $row) else { panic("cannot insert mapped row") }
+    const codes [2]i64 = [9007199254740993, 10]
+    var predicate = orm.And(
+        orm.In(orm.Integers(orm.Field<orm.Row, i64> { Column = "code" }, codes)),
+        orm.Where(orm.Condition {
+        Column = "label" Operator = .Like Value = orm.Value { Kind = .Text Text = "." }
+    })
+    )
+    const selected = provider.Execute("provider_items", &predicate, orm.Page { Limit = 1 }) else {
+        panic("cannot filter mapped row")
+    }
+    var rows = selected
+    const first = match rows.PopFront() {
+        Some(value): value
+        None: { panic("MongoDB filter omitted matching row") }
+    }
+    var found = first
+    checkMongoValue(&found, "code", id.Copy())
+    checkMongoValue(&found, "data", orm.Value { Kind = .Binary Text = "AP8=" })
+    checkMongoValue(&found, "amount", orm.Value { Kind = .Float Float = -12.25 })
+    checkMongoValue(&found, "enabled", orm.Value { Kind = .Boolean })
+    checkMongoValue(&found, "note", orm.Value { Kind = .Null })
+
+    var patch = orm.NewRow()
+    patch.Set("label", orm.Value { Kind = .Text Text = "changed" })
+    provider.Update("provider_items", id.Copy(), $patch) else { panic("cannot update mapped row") }
+    const updated = provider.Find("provider_items", id.Copy()) else { panic("cannot read updated row") }
+    match updated {
+        Some(value): {
+            var stored = value
+            checkMongoValue(&stored, "label", orm.Value { Kind = .Text Text = "changed" })
+            checkMongoValue(&stored, "data", orm.Value { Kind = .Binary Text = "AP8=" })
+        }
+        None: { panic("updated row missing") }
+    }
+    provider.Delete("provider_items", id.Copy()) else { panic("cannot delete mapped row") }
+    const removed = provider.Find("provider_items", id.Copy()) else { panic("cannot check deletion") }
+    match removed { None: {} Some(_): { panic("deleted row still present") } }
+}
+
+test "MongoDB provider scopes generated IDs and transactions to the client" {
+    var writer = fixtureProvider()
+    var reader = fixtureProvider()
+    reader.PrimaryKey("session_items", "code", true)
+    const original = writer.InsertGenerated("session_items", "code", orm.NewRow()) else {
+        panic("cannot create generated ObjectID")
+    }
+    expect(text.ByteLen(original.Text) == 24)
+    writer.Begin() else { panic("cannot begin MongoDB transaction") }
+    const aborted = writer.InsertGenerated("session_items", "code", orm.NewRow()) else {
+        panic("cannot write inside MongoDB transaction")
+    }
+    const pending = writer.Find("session_items", aborted.Copy()) else { panic("cannot query active transaction") }
+    match pending { Some(_): {} None: { panic("transaction lost its write") } }
+    const isolated = reader.Find("session_items", aborted.Copy()) else { panic("cannot query outside transaction") }
+    match isolated { None: {} Some(_): { panic("uncommitted write escaped the transaction") } }
+    writer.Rollback() else { panic("cannot roll back MongoDB transaction") }
+    const rolledBack = reader.Find("session_items", aborted.Copy()) else { panic("cannot check rollback") }
+    match rolledBack { None: {} Some(_): { panic("rolled-back write is still present") } }
+    writer.Begin() else { panic("cannot begin second MongoDB transaction") }
+    writer.Delete("session_items", original.Copy()) else { panic("cannot delete inside MongoDB transaction") }
+    writer.Commit() else { panic("cannot commit MongoDB transaction") }
+    const committed = reader.Find("session_items", original.Copy()) else { panic("cannot check commit") }
+    match committed { None: {} Some(_): { panic("commit did not delete the original row") } }
+}

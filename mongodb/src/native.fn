@@ -22,3 +22,18 @@ extern c fn bsonFromJson(source *const u8, length i64, errors *void) *void as bs
 extern c fn bsonToJson(document *const void, length *usize) *u8 as bson_as_canonical_extended_json
 extern c fn closeBson(document *void) void as bson_destroy
 extern c fn releaseBsonMemory(data *void) void as bson_free
+
+extern c fn updateDocument(
+    collection *void, filter *const void, update *const void, options *const void, reply *void, errors *void
+) bool as mongoc_collection_update_one
+extern c fn deleteDocument(
+    collection *void, filter *const void, options *const void, reply *void, errors *void
+) bool as mongoc_collection_delete_one
+extern c fn startSession(client *void, options *const void, errors *void) *void as mongoc_client_start_session
+extern c fn startTransaction(session *void, options *const void, errors *void) bool as mongoc_client_session_start_transaction
+extern c fn commitSession(session *void, reply *void, errors *void) bool as mongoc_client_session_commit_transaction
+extern c fn rollbackSession(session *void, errors *void) bool as mongoc_client_session_abort_transaction
+extern c fn closeSession(session *void) void as mongoc_client_session_destroy
+extern c fn addSession(session *void, options *void, errors *void) bool as mongoc_client_session_append
+extern c fn generateOid(output *u8, context *void) void as bson_oid_init
+extern c fn formatOid(input *const u8, text *u8) void as bson_oid_to_string

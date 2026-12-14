@@ -1,0 +1,167 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.format
+import std.json
+import std.parse
+import std.text
+
+struct keyMapping {
+    Column String
+    ObjectID bool = false
+}
+
+fn documentValue(value orm.Value, objectID bool) Result<json.Value, orm.StoreError> {
+    if objectID {
+        return match value.Kind {
+            Text: taggedText("$oid", text.Copy(value.Text))
+            Null: .Ok(.Null)
+            _: .Err(.UnsupportedValue)
+        }
+    }
+    match value.Kind {
+        Null: .Ok(.Null)
+        Text: .Ok(.Text(text.Copy(value.Text)))
+        Boolean: .Ok(.Bool(value.Boolean))
+        Integer: taggedText("$numberLong", format.I64(value.Integer))
+        Float: taggedText("$numberDouble", format.F64(value.Float))
+        Binary: {
+            const decoded = value.Binary() else { return .Err(.UnsupportedValue) }
+            var binary = json.NewObject()
+            setField(&binary, "base64", .Text(text.Copy(value.Text))) else failure { return .Err(failure) }
+            setField(&binary, "subType", .Text("00")) else failure { return .Err(failure) }
+            var tagged = json.NewObject()
+            setField(&tagged, "$binary", .Object($binary)) else failure { return .Err(failure) }
+            .Ok(.Object($tagged))
+        }
+    }
+}
+
+fn taggedText(name String, $content String) Result<json.Value, orm.StoreError> {
+    var tagged = json.NewObject()
+    setField(&tagged, name, .Text($content)) else failure { return .Err(failure) }
+    .Ok(.Object($tagged))
+}
+
+fn setField(&fields json.Object, name String, $value json.Value) Result<void, orm.StoreError> {
+    fields.Set(text.Copy(name), $value) else { return .Err(.InvalidStatement) }
+    .Ok
+}
+
+fn rowDocument($row orm.Row, key keyMapping) Result<json.Value, orm.StoreError> {
+    var cells = orm.TakeCells($row)
+    var fields = json.NewObject()
+    while !cells.IsEmpty() {
+        match cells.PopFront() {
+            Some(cell): {
+                const orm.Cell { Column Value } = cell
+                const asID = Column == key.Column
+                const name = mongoField(Column, key) else failure { return .Err(failure) }
+                const value = documentValue(Value, asID && key.ObjectID) else failure { return .Err(failure) }
+                setField(&fields, name, $value) else failure { return .Err(failure) }
+            }
+            None: {}
+        }
+    }
+    .Ok(.Object($fields))
+}
+
+fn mongoField(name String, key keyMapping) Result<String, orm.StoreError> {
+    if name == key.Column return .Ok("_id")
+    if name == "" || text.StartsWith(name, "$") return .Err(.InvalidStatement)
+    .Ok(text.Copy(name))
+}
+
+fn fromDocument($value json.Value, key keyMapping) Result<orm.Row, orm.StoreError> {
+    const source = match value {
+        Object(fields): fields
+        _: { return .Err(.UnsupportedValue) }
+    }
+    var fields = source
+    var row = orm.NewRow()
+    while fields.Len() > 0 {
+        match fields.PopFront() {
+            Some(entry): {
+                const json.ObjectEntry { Key Value } = entry
+                const name = if Key == "_id" { text.Copy(key.Column) } else { text.Copy(Key) }
+                const decoded = decodeBsonValue($Value) else failure { return .Err(failure) }
+                row.Set($name, $decoded)
+            }
+            None: {}
+        }
+    }
+    .Ok($row)
+}
+
+fn decodeBsonValue($value json.Value) Result<orm.Value, orm.StoreError> {
+    match value {
+        Null: .Ok(orm.Value { Kind = .Null })
+        Bool(flag): .Ok(orm.Value { Kind = .Boolean Boolean = flag })
+        Text(content): .Ok(orm.Value { Kind = .Text Text = content })
+        Number(number): mongoNumber(number)
+        Object(properties): decodeBsonObject($properties)
+        Array(entries): bsonJson(.Array($entries))
+    }
+}
+
+fn decodeBsonObject($fields own json.Object) Result<orm.Value, orm.StoreError> {
+    var object = fields
+    if object.Len() != 1 return bsonJson(.Object($object))
+    const name = match object.FirstKey() { Some(found): found None: "" }
+    if name == "$binary" {
+        match object.Take(name) {
+            Some(encoded): {
+                const payload = match encoded {
+                    Object(data): data
+                    _: { return .Err(.UnsupportedValue) }
+                }
+                var values = payload
+                const bytes = mongoText(&values, "base64") else failure { return .Err(failure) }
+                const binary = orm.Value { Kind = .Binary Text = bytes }
+                const decoded = binary.Binary() else { return .Err(.UnsupportedValue) }
+                return .Ok(binary)
+            }
+            None: { return .Err(.UnsupportedValue) }
+        }
+    }
+    if name == "$numberInt" || name == "$numberLong" || name == "$numberDouble" ||
+        name == "$numberDecimal" || name == "$oid" {
+        const value = mongoText(&object, name) else failure { return .Err(failure) }
+        if name == "$oid" return .Ok(orm.Value { Kind = .Text Text = value })
+        if name == "$numberDecimal" || name == "$numberDouble" {
+            const number = parse.F64(value) else { return .Err(.UnsupportedValue) }
+            return .Ok(orm.Value { Kind = .Float Float = number })
+        }
+        const integer = parse.I64(value) else { return .Err(.UnsupportedValue) }
+        return .Ok(orm.Value { Kind = .Integer Integer = integer })
+    }
+    bsonJson(.Object($object))
+}
+
+fn mongoText(&object json.Object, name String) Result<String, orm.StoreError> {
+    match object.Take(name) {
+        Some(value): match value { Text(content): .Ok($content) _: .Err(.UnsupportedValue) }
+        None: .Err(.UnsupportedValue)
+    }
+}
+
+fn bsonJson($data json.Value) Result<orm.Value, orm.StoreError> {
+    const encoded = renderDocument($data) else failure { return .Err(failure) }
+    .Ok(orm.Value { Kind = .Text Text = encoded })
+}
+
+fn renderDocument($data json.Value) Result<String, orm.StoreError> {
+    const encoded = json.Stringify($data) else { return .Err(.UnsupportedValue) }
+    .Ok($encoded)
+}
+
+fn mongoNumber(raw String) Result<orm.Value, orm.StoreError> {
+    match parse.I64(raw) {
+        Ok(number): .Ok(orm.Value { Kind = .Integer Integer = number })
+        Err(failure): {
+            const number = parse.F64(raw) else { return .Err(.UnsupportedValue) }
+            .Ok(orm.Value { Kind = .Float Float = number })
+        }
+    }
+}
