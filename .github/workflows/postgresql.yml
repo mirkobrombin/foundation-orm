@@ -1,0 +1,41 @@
+name: PostgreSQL
+
+on:
+  push:
+    paths:
+      - '.github/workflows/postgresql.yml'
+      - 'orm/**'
+      - 'postgresql/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgresql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: orm
+          POSTGRES_PASSWORD: orm-test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d orm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
+        with:
+          foundation-version: 1.4.14
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpq-dev
+      - run: foundationc test postgresql
+        env:
+          ORM_POSTGRESQL_TEST_DSN: postgres://postgres:orm-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/orm
