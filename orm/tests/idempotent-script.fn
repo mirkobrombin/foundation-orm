@@ -1,0 +1,32 @@
+package orm
+
+import std.collections
+import std.text
+
+test "PostgreSQL guarded scripts avoid delimiters in IDs and generated SQL" {
+    var statements = collections.NewList<String>()
+    statements.PushFront("CREATE TABLE \"items\" (\"label\" TEXT DEFAULT '$orm_body$')")
+    const script = GuardMigrationSQL(.PostgreSQL, "new'$orm_id", $statements) else failure {
+        panic("cannot guard PostgreSQL script")
+    }
+    expect(text.StartsWith(script, "DO $orm_body1$\nBEGIN\nIF NOT EXISTS"))
+    expect(text.Contains(script, "$orm_id1$new'$orm_id$orm_id1$"))
+    expect(text.Contains(script, "DEFAULT '$orm_body$');"))
+    expect(text.EndsWith(script, "END IF;\nEND;\n$orm_body1$"))
+}
+
+test "SQL Server guarded scripts quote Unicode migration IDs" {
+    var statements = collections.NewList<String>()
+    statements.PushFront("CREATE TABLE [items] ([id] int)")
+    const script = GuardMigrationSQL(.SQLServer, "migrazione è 'a'", $statements) else failure {
+        panic("cannot guard SQL Server script")
+    }
+    expect(text.StartsWith(script, "IF NOT EXISTS (SELECT 1 FROM [_wormhole_migrations_history]"))
+    expect(text.Contains(script, "N'migrazione è ''a'''"))
+    expect(text.Contains(script, "CREATE TABLE [items] ([id] int);"))
+    expect(text.EndsWith(script, "END"))
+    expect(match IdempotentHistorySQL(.SQLite) {
+        Ok(sql): false
+        Err(error): match error { UnsupportedDialect: true _: false }
+    })
+}

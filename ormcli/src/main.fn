@@ -13,7 +13,7 @@ fn main(args [String]) i32 {
         "       orm database update <database> --files <migration> [migration ...]\n" +
         "       orm migrations add <id> <from-snapshot> <to-snapshot> <output>\n" +
         "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n" +
-        "       orm migrations script <dialect> --files <migration> [migration ...]\n" +
+        "       orm migrations script <dialect> [--idempotent] --files <migration> [migration ...]\n" +
         "       orm migrations list [--database <database>] <migration> [migration ...]\n"
     if len(args) == 1 && args[0] == "--help" {
         io.WriteStdoutText(usage) else { return 1 }
@@ -26,7 +26,10 @@ fn main(args [String]) i32 {
         return listMigrations(args)
     }
     if len(args) >= 5 && args[0] == "migrations" && args[1] == "script" && args[3] == "--files" {
-        return scriptMigrationFiles(args)
+        return scriptMigrationFiles(args, 4, false)
+    }
+    if len(args) >= 6 && args[0] == "migrations" && args[1] == "script" && args[3] == "--idempotent" && args[4] == "--files" {
+        return scriptMigrationFiles(args, 5, true)
     }
     if len(args) == 5 && args[0] == "migrations" && args[1] == "script" {
         return migrationScript(args[2], args[3], args[4])

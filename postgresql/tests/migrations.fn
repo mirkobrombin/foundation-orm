@@ -58,3 +58,30 @@ test "PostgreSQL migration failure rolls back DDL and allows retry with the same
         Err(error): false
     })
 }
+
+test "PostgreSQL exports a replayable migration block with a quoted ID" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else failure { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const opened = OpenProvider(dsn) else failure { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Schema("CREATE TEMP TABLE script_anchor (id bigint)") else failure {
+        panic("cannot initialize temporary schema")
+    }
+    provider.Schema("SET search_path TO pg_temp") else failure { panic("cannot set temporary search path") }
+    const history = orm.IdempotentHistorySQL(.PostgreSQL) else { panic("cannot render migration history") }
+    provider.Schema(history) else { panic("cannot create migration history") }
+    var statements = collections.NewList<String>()
+    statements.PushFront("CREATE TABLE guarded_items (id bigint PRIMARY KEY, label text DEFAULT '$orm_body$')")
+    const script = orm.GuardMigrationSQL(.PostgreSQL, "new'$orm_id", $statements) else {
+        panic("cannot render guarded migration")
+    }
+    provider.Schema(script) else { panic("cannot apply guarded migration") }
+    provider.Schema(script) else { panic("cannot replay guarded migration") }
+    expect(match provider.HasMigration("new'$orm_id") {
+        Ok(applied): applied
+        Err(error): false
+    })
+}

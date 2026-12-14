@@ -103,6 +103,9 @@ database, or render the operations without opening a database:
 ./orm-bin migrations script postgres --files 001_add_label.json
 ```
 
+For PostgreSQL and SQL Server, add `--idempotent` before `--files` to include
+history guards in the generated SQL.
+
 ## Building
 
 Use Foundation 1.4.14. SQLite builds and tests require `libsqlite3`.

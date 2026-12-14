@@ -17,18 +17,35 @@ fn migrationScript(name String, beforePath String, afterPath String) i32 {
     writeStatements($compiled)
 }
 
-fn scriptMigrationFiles(args [String]) i32 {
+fn scriptMigrationFiles(args [String], start usize, guarded bool) i32 {
     const dialect = match scriptDialect(args[2]) {
         Some(found): found
         None: { return reportError("Unknown SQL dialect " + text.Copy(args[2]) + ".\n") }
     }
-    const files = loadMigrationFiles(args, 4) else message { return reportError(message) }
+    const files = loadMigrationFiles(args, start) else message { return reportError(message) }
     var pending = files
     var reversed = collections.NewList<String>()
+    if guarded {
+        const history = orm.IdempotentHistorySQL(dialect) else {
+            return reportError("The SQL dialect does not support guarded migration scripts.\n")
+        }
+        reversed.PushFront($history)
+    }
     while !pending.IsEmpty() {
         match pending.PopFront() {
             Some(migration): {
                 const orm.MigrationFile { Id Tables } = migration
+                if guarded {
+                    var statements = collections.NewList<String>()
+                    compileTables(dialect, $Tables, &statements) else {
+                        return reportError("Could not render migration " + Id + ".\n")
+                    }
+                    const block = orm.GuardMigrationSQL(dialect, Id, restoreSqlOrder($statements)) else {
+                        return reportError("Could not guard migration " + Id + ".\n")
+                    }
+                    reversed.PushFront($block)
+                    continue
+                }
                 compileTables(dialect, $Tables, &reversed) else {
                     return reportError("Could not render migration " + Id + ".\n")
                 }
@@ -36,14 +53,19 @@ fn scriptMigrationFiles(args [String]) i32 {
             None: {}
         }
     }
+    writeStatements(restoreSqlOrder($reversed))
+}
+
+fn restoreSqlOrder($statements own collections.List<String>) own collections.List<String> {
+    var pending = statements
     var ordered = collections.NewList<String>()
-    while !reversed.IsEmpty() {
-        match reversed.PopFront() {
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
             Some(sql): ordered.PushFront($sql)
             None: {}
         }
     }
-    writeStatements($ordered)
+    ordered
 }
 
 fn compileTables(

@@ -1,0 +1,101 @@
+package orm
+
+import std.collections
+import std.format
+import std.text
+
+enum IdempotentScriptError {
+    UnsupportedDialect
+    InvalidMigrationID
+    BuildFailed
+}
+
+// Creates the history table used by guarded SQL export.
+fn IdempotentHistorySQL(dialect SqlDialect) Result<String, IdempotentScriptError> {
+    match dialect {
+        PostgreSQL: .Ok("CREATE TABLE IF NOT EXISTS \"_wormhole_migrations_history\" (" +
+            "\"migration_id\" TEXT PRIMARY KEY, \"applied_at\" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        SQLServer: .Ok("IF OBJECT_ID(N'_wormhole_migrations_history', N'U') IS NULL\nBEGIN\n" +
+            "    CREATE TABLE [_wormhole_migrations_history] (" +
+            "[migration_id] NVARCHAR(255) PRIMARY KEY, [applied_at] DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME());\nEND")
+        _: .Err(.UnsupportedDialect)
+    }
+}
+
+// Guards one migration by its history ID. The input statements come from the DDL compiler.
+fn GuardMigrationSQL(
+    dialect SqlDialect, id String, $statements own collections.List<String>
+) Result<String, IdempotentScriptError> {
+    if !validScriptID(id) return .Err(.InvalidMigrationID)
+    const value = match dialect {
+        PostgreSQL: dollarQuote(id, "orm_id")
+        SQLServer: quoteIdentifier(id, "N'", "'", 39)
+        _: { return .Err(.UnsupportedDialect) }
+    }
+    const table = SqlIdentifier(dialect, "_wormhole_migrations_history")
+    const key = SqlIdentifier(dialect, "migration_id")
+    var output = text.NewBuilder()
+    appendScript(&output, "IF NOT EXISTS (SELECT 1 FROM " + text.Copy(table) + " WHERE " + text.Copy(key) + " = " +
+        text.Copy(value) + ")") else { return .Err(.BuildFailed) }
+    match dialect {
+        PostgreSQL: {
+            appendScript(&output, " THEN\n") else { return .Err(.BuildFailed) }
+        }
+        _: {
+            appendScript(&output, "\nBEGIN\n") else { return .Err(.BuildFailed) }
+        }
+    }
+
+    var pending = statements
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(statement): {
+                appendScript(&output, "    " + statement + ";\n") else { return .Err(.BuildFailed) }
+            }
+            None: {}
+        }
+    }
+    appendScript(&output, "    INSERT INTO " + table + " (" + key + ") VALUES (" + value + ");\n") else {
+        return .Err(.BuildFailed)
+    }
+    match dialect {
+        PostgreSQL: {
+            appendScript(&output, "END IF;\n") else { return .Err(.BuildFailed) }
+            const body = output.Finish() else { return .Err(.BuildFailed) }
+            const guarded = "\nBEGIN\n" + body + "END;\n"
+            .Ok("DO " + dollarQuote(guarded, "orm_body"))
+        }
+        _: {
+            appendScript(&output, "END") else { return .Err(.BuildFailed) }
+            const guarded = output.Finish() else { return .Err(.BuildFailed) }
+            .Ok($guarded)
+        }
+    }
+}
+
+fn dollarQuote(value String, label String) String {
+    var count u64 = 0
+    var delimiter = "$" + text.Copy(label) + "$"
+    const boundary = text.Copy(value) + "$"
+    while text.Contains(boundary, delimiter) {
+        count += 1
+        delimiter = "$" + text.Copy(label) + format.U64(count) + "$"
+    }
+    text.Copy(delimiter) + text.Copy(value) + delimiter
+}
+
+fn validScriptID(id String) bool {
+    if id == "" return false
+    var index u64 = 0
+    while index < text.ByteLen(id) {
+        const byte = text.ByteAt(id, index) else { return false }
+        if byte == 0 return false
+        index += 1
+    }
+    true
+}
+
+fn appendScript(&output text.Builder, value String) Result<void, IdempotentScriptError> {
+    const written = output.Write(value) else { return .Err(.BuildFailed) }
+    .Ok
+}
