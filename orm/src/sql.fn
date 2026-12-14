@@ -65,6 +65,7 @@ struct sqlFilterCompiler {
     dialect SqlDialect
     reversed own collections.List<Value>
     position u64 = 0
+    unsupportedVector bool = false
 
     fn finish(&self, $sql String) SqlFragment {
         var parameters = collections.NewList<Value>()

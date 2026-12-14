@@ -120,3 +120,24 @@ test "MemDoc rejects expression comparisons while SQL copies the expression tree
     expect(first.Text == "COALESCE([nickname], @p1) = @p2")
     expect(first.Text == second.Text && second.Parameters.Len() == 2)
 }
+
+test "pgvector binds the probe after filters and rejects other dialects" {
+    const coordinates [3]f32 = [1.0, 0.25, -2.0]
+    var query = SelectFrom("documents")
+    query.Where(Where(IntegerCondition(Eq(Field<User, i64> { Column = "tenant_id" }, 7))))
+    query.OrderByDistance(Distance(VectorField<User> { Column = "embedding" }, .Cosine, coordinates), false)
+    query.Page = Page { Limit = 5 }
+    const result = CompileSelectChecked(.PostgreSQL, $query) else failure { panic("pgvector compilation failed") }
+    const SqlFragment { Text Parameters } = result
+    expect(Text == "SELECT * FROM \"documents\" WHERE \"tenant_id\" = $1 ORDER BY \"embedding\" <=> $2::vector ASC LIMIT 5")
+    var bound = Parameters
+    expect(match bound.PopFront() { Some(value): value.Integer == 7 None: false })
+    expect(match bound.PopFront() { Some(value): value.Text == "[1,0.25,-2]" None: false })
+
+    var sqlite = SelectFrom("documents")
+    sqlite.OrderByDistance(Distance(VectorField<User> { Column = "embedding" }, .L2, coordinates), false)
+    expect(match CompileSelectChecked(.SQLite, $sqlite) {
+        Ok(sql): false
+        Err(error): match error { VectorUnsupported: true }
+    })
+}

@@ -1,0 +1,52 @@
+package orm
+
+import std.format
+
+enum VectorMetric {
+    L2
+    Cosine
+    NegativeInnerProduct
+}
+
+struct VectorDistance {
+    Field ColumnRef
+    Metric VectorMetric
+    Probe String
+}
+
+struct VectorField<T> {
+    Column String
+}
+
+fn Distance<T>($field VectorField<T>, metric VectorMetric, probe [f32]) VectorDistance {
+    const VectorField { Column } = field
+    VectorDistance { Field = ColumnRef { Column = Column } Metric = metric Probe = vectorLiteral(probe) }
+}
+
+fn vectorLiteral(probe [f32]) String {
+    var rendered = "["
+    var index usize = 0
+    while index < len(probe) {
+        const separator = if index == 0 { "" } else { "," }
+        rendered = rendered + separator + format.F32(probe[index])
+        index += 1
+    }
+    rendered + "]"
+}
+
+methods sqlFilterCompiler {
+    fn vectorDistance(&self, $distance VectorDistance) String {
+        match self.dialect {
+            PostgreSQL: {}
+            _: { self.unsupportedVector = true }
+        }
+        const VectorDistance { Field Metric Probe } = distance
+        const sql = columnSql(self.dialect, Field)
+        const operator = match Metric {
+            L2: " <-> "
+            Cosine: " <=> "
+            NegativeInnerProduct: " <#> "
+        }
+        sql + operator + self.bind(Value { Kind = .Text Text = Probe }) + "::vector"
+    }
+}

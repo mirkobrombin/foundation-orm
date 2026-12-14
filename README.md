@@ -34,12 +34,13 @@ same transaction supplied by the adapter.
   struct tags, and pointer-based field discovery have no direct counterpart here.
 - `Save` takes a batch for one model and uses the caller's provider. A memory
   provider owns one active transaction and rejects duplicate explicit keys.
-  Equality uses typed values. The supported row values are null, integer, text
-  and boolean.
+  Equality uses typed values. Rows support null, integers, floats, text, booleans
+  and binary values.
 - The memory query path supports filtering and paging. The SQL compiler emits
-  bound predicates, column comparisons, joins, projections, groups, aggregates and pagination.
-  Native execution currently covers SQLite. Additional query operators and providers are
-  tracked against the complete Go reference.
+  bound predicates, joins, projections, groups, aggregates, CASE, COALESCE, JSON paths,
+  set operations and subqueries. PostgreSQL vector ordering is rendered as bound pgvector SQL.
+  Native execution currently covers SQLite. Other providers and remaining operators
+  are tracked against the complete Go reference.
 - Snapshots store column definitions in a versioned Foundation format. Index planning uses
   both index definitions explicitly. SQLite applies supported DDL with transactional history.
   Rebuilding SQLite tables for incompatible alterations and implementing the other engine

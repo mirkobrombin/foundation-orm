@@ -37,6 +37,7 @@ struct Sort {
     Field ColumnRef
     Descending bool = false
     Expression Option<SqlExpression> = .None
+    Distance Option<VectorDistance> = .None
 }
 
 enum SetKind {
@@ -87,6 +88,12 @@ struct SelectQuery {
         self.sets.PushFront(SetOperand { Kind = kind Query = own operand })
     }
 
+    fn OrderByDistance(&self, $distance VectorDistance, descending bool) void {
+        self.OrderBy(Sort {
+            Field = ColumnRef { Column = "" } Descending = descending Distance = .Some($distance)
+        })
+    }
+
     fn OrderBy(&self, $column Sort) void {
         self.sorts.PushFront($column)
     }
@@ -107,6 +114,17 @@ fn CompileSelect(dialect SqlDialect, $query SelectQuery) SqlFragment {
     var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
     const sql = compiler.writeSelect($query, true)
     compiler.finish($sql)
+}
+
+enum QueryError {
+    VectorUnsupported
+}
+
+fn CompileSelectChecked(dialect SqlDialect, $query SelectQuery) Result<SqlFragment, QueryError> {
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const sql = compiler.writeSelect($query, true)
+    if compiler.unsupportedVector return .Err(.VectorUnsupported)
+    .Ok(compiler.finish($sql))
 }
 
 methods sqlFilterCompiler {
@@ -282,11 +300,14 @@ methods sqlFilterCompiler {
             match remaining.PopFront() {
                 Some(sort): {
                     const prefix = if rendered == "" { " ORDER BY " } else { ", " }
-                    const Sort { Field Descending Expression } = sort
+                    const Sort { Field Descending Expression Distance } = sort
                     const direction = if Descending { " DESC" } else { " ASC" }
-                    const value = match Expression {
-                        Some(expression): self.expression($expression)
-                        None: columnSql(self.dialect, Field)
+                    const value = match Distance {
+                        Some(distance): self.vectorDistance($distance)
+                        None: match Expression {
+                            Some(expression): self.expression($expression)
+                            None: columnSql(self.dialect, Field)
+                        }
                     }
                     rendered = rendered + prefix + value + direction
                 }

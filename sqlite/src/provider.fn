@@ -281,7 +281,10 @@ fn inOrder<T>($items own collections.List<T>) own collections.List<T> {
 methods Provider {
     fn Select(&self, $query orm.SelectQuery) Result<own collections.List<orm.Row>, orm.StoreError> {
         const table = text.Copy(query.Table)
-        const orm.SqlFragment { Text Parameters } = orm.CompileSelect(.SQLite, $query)
+        const compiled = orm.CompileSelectChecked(.SQLite, $query) else failure {
+            return .Err(.UnsupportedQuery)
+        }
+        const orm.SqlFragment { Text Parameters } = compiled
         self.read(table, Text, $Parameters)
     }
 }
