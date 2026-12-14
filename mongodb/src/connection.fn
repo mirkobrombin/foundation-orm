@@ -10,6 +10,7 @@ enum Error {
     InvalidText
     InvalidDocument
     InvalidConnection
+    DuplicateKey
     WriteFailed
     ReadFailed
 }
@@ -31,10 +32,11 @@ struct Client {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const data = parseDocument(source) else failure { return .Err(failure) }
         const options = sessionOptions("{}", session) else failure { return .Err(failure) }
+        const diagnostic = writeDiagnostic() else failure { return .Err(failure) }
         // SAFETY: the BSON owners stay alive through the synchronous write.
         unsafe {
-            if !insertDocument(collection.handle, data.handle, options.handle, null<*void>(), null<*void>()) {
-                return .Err(.WriteFailed)
+            if !insertDocument(collection.handle, data.handle, options.handle, null<*void>(), diagnostic.data) {
+                return .Err(diagnostic.failure())
             }
         }
         .Ok
@@ -68,14 +70,15 @@ struct Client {
         const predicate = parseDocument(filter) else failure { return .Err(failure) }
         const changes = parseDocument(patch) else failure { return .Err(failure) }
         const options = sessionOptions("{}", session) else failure { return .Err(failure) }
+        const diagnostic = writeDiagnostic() else failure { return .Err(failure) }
         // SAFETY: the native BSON owners stay alive through this synchronous write.
         unsafe {
             const written = if many {
-                updateDocuments(collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), null<*void>())
+                updateDocuments(collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), diagnostic.data)
             } else {
-                updateDocument(collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), null<*void>())
+                updateDocument(collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), diagnostic.data)
             }
-            if !written return .Err(.WriteFailed)
+            if !written return .Err(diagnostic.failure())
         }
         .Ok
     }

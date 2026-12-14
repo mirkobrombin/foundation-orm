@@ -32,6 +32,10 @@ test "MongoDB provider maps CRUD, partial updates, and typed predicates" {
     row.Set("enabled", orm.Value { Kind = .Boolean })
     row.Set("note", orm.Value { Kind = .Null })
     provider.Insert("provider_items", id.Copy(), $row) else { panic("cannot insert mapped row") }
+    expect(match provider.Insert("provider_items", id.Copy(), orm.NewRow()) {
+        Ok: false
+        Err(error): match error { DuplicateKey: true _: false }
+    })
     const codes [2]i64 = [9007199254740993, 10]
     var predicate = orm.And(
         orm.In(orm.Integers(orm.Field<orm.Row, i64> { Column = "code" }, codes)),

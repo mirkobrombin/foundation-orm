@@ -24,7 +24,7 @@ test "MongoDB migration commands backfill missing fields and manage unique index
     const duplicate = "{\"_id\":3,\"label\":\"b\"}"
     expect(match provider.client.Insert("orm", "migration_docs", duplicate) {
         Ok: false
-        Err(error): match error { WriteFailed: true _: false }
+        Err(error): match error { DuplicateKey: true _: false }
     })
     provider.dropDocumentIndex("migration_docs", "unique_label") else { panic("cannot drop document index") }
     provider.client.Insert("orm", "migration_docs", duplicate) else { panic("dropped index still prevents inserts") }

@@ -113,7 +113,9 @@ struct Provider implements orm.Provider, orm.SelectReader, orm.DocumentMigration
 
 fn OpenProvider(uri String, $database String) Result<own Provider, orm.StoreError> {
     if database == "" return .Err(.InvalidStatement)
-    const client = Open(uri) else failure { return .Err(storeError(failure)) }
+    const opened = Open(uri) else failure { return .Err(storeError(failure)) }
+    var client = opened
+    client.command(database, "{\"ping\":1}") else failure { return .Err(storeError(failure)) }
     .Ok(own Provider { client = client database = database keys = orm.NewRow() })
 }
 
@@ -217,6 +219,7 @@ fn documentOrder<T>($values own collections.List<T>) own collections.List<T> {
 
 fn storeError(error Error) orm.StoreError {
     match error {
+        DuplicateKey: .DuplicateKey
         InvalidText: .UnsupportedValue
         InvalidDocument: .InvalidStatement
         ReadFailed: .Native(-1)

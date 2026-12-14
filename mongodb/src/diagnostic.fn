@@ -1,0 +1,31 @@
+package orm.mongodb
+
+struct bsonDiagnostic {
+    data *u8
+
+    fn drop(&self) void {
+        // SAFETY: this value owns one native diagnostic buffer.
+        unsafe { release(self.data) }
+    }
+
+    fn failure(self) Error {
+        // SAFETY: the failed driver call wrote bson_error_t, whose second u32 is the error code.
+        unsafe {
+            const offset usize = 4
+            const code = *pointerCast<*u32>(self.data + offset)
+            if code == 11000 || code == 11001 || code == 12582 return .DuplicateKey
+        }
+        .WriteFailed
+    }
+}
+
+fn writeDiagnostic() Result<own bsonDiagnostic, Error> {
+    // SAFETY: bson_error_t uses 512 bytes and malloc supplies its required alignment.
+    unsafe {
+        const data = allocate(512)
+        if isNull(data) return .Err(.Allocation)
+        const offset usize = 4
+        *pointerCast<*u32>(data + offset) = 0
+        return .Ok(own bsonDiagnostic { data = data })
+    }
+}
