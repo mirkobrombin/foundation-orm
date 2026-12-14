@@ -1,0 +1,24 @@
+package orm.sqlite
+
+import orm
+
+methods Provider {
+    fn UpdateWhere(
+        &self, table String, $changes orm.Row, $filter own orm.Filter
+    ) Result<i64, orm.StoreError> {
+        const compiled = orm.CompileUpdate(.SQLite, table, $changes, $filter) else failure {
+            return .Err(.InvalidStatement)
+        }
+        self.runBulk($compiled)
+    }
+
+    fn DeleteWhere(&self, table String, $filter own orm.Filter) Result<i64, orm.StoreError> {
+        self.runBulk(orm.CompileDelete(.SQLite, table, $filter))
+    }
+
+    fn runBulk(&self, $command orm.SqlFragment) Result<i64, orm.StoreError> {
+        const orm.SqlFragment { Text Parameters } = command
+        self.run(Text, $Parameters) else failure { return .Err(failure) }
+        .Ok(self.connection.Changes())
+    }
+}

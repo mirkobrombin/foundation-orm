@@ -37,3 +37,12 @@ contract Provider {
     fn Commit(&self) Result<void, StoreError>
     fn Rollback(&self) Result<void, StoreError>
 }
+
+// Executes set-based writes and returns the number of affected rows.
+contract BulkWriter {
+    // Updates rows matching the filter in one statement.
+    fn UpdateWhere(&self, table String, $changes Row, $filter own Filter) Result<i64, StoreError>
+
+    // Deletes rows matching the filter in one statement.
+    fn DeleteWhere(&self, table String, $filter own Filter) Result<i64, StoreError>
+}

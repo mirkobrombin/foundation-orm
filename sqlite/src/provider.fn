@@ -5,7 +5,7 @@ import std.collections
 import std.format
 import std.text
 
-struct Provider implements orm.Provider, orm.MigrationStore {
+struct Provider implements orm.Provider, orm.MigrationStore, orm.BulkWriter {
     connection own Connection
     primaryKeys orm.Row
     booleans orm.Row
@@ -62,20 +62,18 @@ struct Provider implements orm.Provider, orm.MigrationStore {
         &self, table String, $key orm.Value, $changes orm.Row
     ) Result<void, orm.StoreError> {
         if changes.IsEmpty() return .Ok
-        const compiled = orm.CompileUpdate(.SQLite, table, $changes, self.keyFilter(table, $key)) else failure {
-            return .Err(.InvalidStatement)
+        const affected = self.UpdateWhere(table, $changes, self.keyFilter(table, $key)) else failure {
+            return .Err(failure)
         }
-        const orm.SqlFragment { Text Parameters } = compiled
-        self.run(Text, $Parameters) else failure { return .Err(failure) }
-        if self.connection.Changes() == 0 return .Err(.MissingKey)
+        if affected == 0 return .Err(.MissingKey)
         .Ok
     }
 
     fn Delete(&self, table String, $key orm.Value) Result<void, orm.StoreError> {
-        const compiled = orm.CompileDelete(.SQLite, table, self.keyFilter(table, $key))
-        const orm.SqlFragment { Text Parameters } = compiled
-        self.run(Text, $Parameters) else failure { return .Err(failure) }
-        if self.connection.Changes() == 0 return .Err(.MissingKey)
+        const affected = self.DeleteWhere(table, self.keyFilter(table, $key)) else failure {
+            return .Err(failure)
+        }
+        if affected == 0 return .Err(.MissingKey)
         .Ok
     }
 
