@@ -6,18 +6,32 @@ import std.text
 
 methods Provider {
     fn BeginMigration(&self) Result<void, orm.MigrationError> {
-        match self.dialect {
-            MySQL: {}
+        if self.migrationLocked || self.connection.transaction return .Err(.BeginFailed)
+        const acquire = match self.dialect {
+            MySQL: "SELECT GET_LOCK(?, 30) AS acquired"
+            SQLServer: sqlServerMigrationLock(true)
             _: { return .Err(.BeginFailed) }
         }
-        if self.migrationLocked || self.connection.transaction return .Err(.BeginFailed)
-        const got = self.migrationLock("SELECT GET_LOCK(?, 30) AS acquired") else { return .Err(.BeginFailed) }
+        const got = self.migrationLock($acquire) else { return .Err(.BeginFailed) }
         if !got return .Err(.BeginFailed)
         self.migrationLocked = true
-        const sql = "CREATE TABLE IF NOT EXISTS `_wormhole_migrations_history` (" +
-            "`migration_id` VARCHAR(255) PRIMARY KEY, `applied_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        const sql = match self.dialect {
+            SQLServer: {
+                self.connection.Begin() else {
+                    self.releaseMigrationLock()
+                    return .Err(.BeginFailed)
+                }
+                const history = orm.IdempotentHistorySQL(.SQLServer) else {
+                    self.RollbackMigration()
+                    return .Err(.HistoryFailed)
+                }
+                history
+            }
+            _: "CREATE TABLE IF NOT EXISTS `_wormhole_migrations_history` (" +
+                "`migration_id` VARCHAR(255) PRIMARY KEY, `applied_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        }
         self.Schema(sql) else failure {
-            self.releaseMigrationLock()
+            self.RollbackMigration()
             return .Err(.HistoryFailed)
         }
         .Ok
@@ -56,12 +70,22 @@ methods Provider {
 
     fn CommitMigration(&self) Result<void, orm.MigrationError> {
         if !self.migrationLocked return .Err(.CommitFailed)
+        if self.connection.transaction {
+            self.connection.Commit() else { return .Err(.CommitFailed) }
+        }
         self.releaseMigrationLock()
         .Ok
     }
 
     fn RollbackMigration(&self) void {
         if self.migrationLocked {
+            if self.connection.transaction {
+                self.connection.Rollback() else {
+                    self.connection.usable = false
+                    self.migrationLocked = false
+                    return
+                }
+            }
             self.releaseMigrationLock()
         }
     }
@@ -86,7 +110,11 @@ methods Provider {
 
     fn releaseMigrationLock(&self) void {
         self.migrationLocked = false
-        const released = self.migrationLock("SELECT RELEASE_LOCK(?) AS acquired") else {
+        const release = match self.dialect {
+            SQLServer: sqlServerMigrationLock(false)
+            _: "SELECT RELEASE_LOCK(?) AS acquired"
+        }
+        const released = self.migrationLock($release) else {
             self.connection.usable = false
             return
         }
@@ -94,4 +122,14 @@ methods Provider {
             self.connection.usable = false
         }
     }
+}
+
+fn sqlServerMigrationLock(acquire bool) String {
+    const operation = if acquire {
+        "EXEC @result = sp_getapplock @Resource = ?, @LockMode = 'Exclusive', " +
+            "@LockOwner = 'Session', @LockTimeout = 30000;"
+    } else {
+        "EXEC @result = sp_releaseapplock @Resource = ?, @LockOwner = 'Session';"
+    }
+    "DECLARE @result INT; " + operation + " SELECT CASE WHEN @result >= 0 THEN 1 ELSE 0 END AS acquired"
 }

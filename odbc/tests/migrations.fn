@@ -53,3 +53,41 @@ test "MySQL migration history guards replay while failed DDL keeps earlier chang
         Err(error): false
     })
 }
+
+test "SQL Server rolls back partial migrations and guards replay with durable history" {
+    const configured = env.Get("ORM_SQLSERVER_ODBC") else { panic("cannot read the SQL Server fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenSQLServer(options) else { panic("cannot open the native SQL Server fixture") }
+    var provider = opened
+    const empty [0]orm.ColumnDef = []
+    const before = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const after = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "label" Type = .Text Nullable = true }
+    ]
+    var broken = collections.NewList<orm.TableMigration>()
+    broken.PushFront(orm.PlanTable("missing_sqlserver_fixture", before, after))
+    broken.PushFront(orm.PlanTable("sqlserver_migration_fixture", empty, before))
+    expect(match orm.ApplyMigration(&provider, "sqlserver_fixture_001", $broken) {
+        Ok(applied): false
+        Err(error): match error { ApplyFailed: true _: false }
+    })
+    var corrected = collections.NewList<orm.TableMigration>()
+    corrected.PushFront(orm.PlanTable("sqlserver_migration_fixture", empty, after))
+    expect(match orm.ApplyMigration(&provider, "sqlserver_fixture_001", $corrected) {
+        Ok(applied): applied
+        Err(error): false
+    })
+    var replay = collections.NewList<orm.TableMigration>()
+    replay.PushFront(orm.PlanTable("sqlserver_migration_fixture", after, empty))
+    expect(match orm.ApplyMigration(&provider, "sqlserver_fixture_001", $replay) {
+        Ok(applied): !applied
+        Err(error): false
+    })
+    provider.Insert("sqlserver_migration_fixture", orm.Value { Kind = .Integer Integer = 1 }, orm.NewRow()) else {
+        panic("cannot insert after migration replay")
+    }
+}

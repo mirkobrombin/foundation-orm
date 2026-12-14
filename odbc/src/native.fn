@@ -13,6 +13,7 @@ extern c fn driverConnect(
 extern c fn disconnect(connection *void) i16 as SQLDisconnect
 extern c fn executeDirect(statement *void, sql *const u8, length i32) i16 as SQLExecDirect
 extern c fn resultColumns(statement *void, count *i16) i16 as SQLNumResultCols
+extern c fn moreResults(statement *void) i16 as SQLMoreResults
 extern c fn affectedRows(statement *void, count *i64) i16 as SQLRowCount
 extern c fn readDiagnostic(
     kind i16, handle *void, record i16, state *u8, nativeCode *i32, message *u8,

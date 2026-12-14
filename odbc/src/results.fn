@@ -79,10 +79,15 @@ methods statement {
         var count i16 = 0
         // SAFETY: resultColumns writes a fixed-width integer to the supplied pointer.
         unsafe {
-            const status = resultColumns(self.handle, addressOf(count))
-            if !succeeded(status) return .Err(diagnostic(3, self.handle, status))
+            while count <= 0 {
+                const status = resultColumns(self.handle, addressOf(count))
+                if !succeeded(status) return .Err(diagnostic(3, self.handle, status))
+                if count > 0 break
+                const next = moreResults(self.handle)
+                if next == 100 return .Err(.NoResultSet)
+                if !succeeded(next) return .Err(diagnostic(3, self.handle, next))
+            }
         }
-        if count <= 0 return .Err(.NoResultSet)
         var pending = collections.NewList<column>()
         var index i32 = i32.From(count)
         while index > 0 {
