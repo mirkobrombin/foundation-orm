@@ -1,11 +1,12 @@
 package orm
 
+import std.collections
 import std.text
 
 enum UpsertError {
-    UnsupportedDialect
     EmptyConflictTarget
     EmptyRow
+    MatchColumnOmitted(String)
     UpdateColumnOmitted(String)
 }
 
@@ -13,34 +14,97 @@ enum UpsertError {
 fn CompileUpsert(
     dialect SqlDialect, table String, $row Row, targets [String], updates [String]
 ) Result<SqlFragment, UpsertError> {
-    match dialect {
-        SQLite: {}
-        PostgreSQL: {}
-        _: { return .Err(.UnsupportedDialect) }
-    }
     if len(targets) == 0 return .Err(.EmptyConflictTarget)
     if row.IsEmpty() return .Err(.EmptyRow)
 
-    var columns = ""
-    var separator = ""
-    for column in targets {
-        columns = columns + text.Copy(separator) + SqlIdentifier(dialect, column)
-        separator = ", "
-    }
-
     var proposed = row
     var assignments = ""
-    separator = ""
+    var separator = ""
     for column in updates {
         match proposed.Get(column) {
             None: { return .Err(.UpdateColumnOmitted(text.Copy(column))) }
             Some(value): {}
         }
         const name = SqlIdentifier(dialect, column)
-        assignments = assignments + text.Copy(separator) + text.Copy(name) + " = EXCLUDED." + name
+        assignments = assignments + text.Copy(separator) + text.Copy(name) + " = " +
+            upsertSource(dialect, name)
+        separator = ", "
+    }
+    match dialect {
+        SQLServer: { return compileMerge(table, $proposed, targets, assignments) }
+        _: {}
+    }
+    const SqlFragment { Text Parameters } = CompileInsert(dialect, table, $proposed)
+    const conflict = upsertClause(dialect, targets, $assignments)
+    .Ok(SqlFragment { Text = Text + conflict Parameters = Parameters })
+}
+
+fn upsertSource(dialect SqlDialect, name String) String {
+    match dialect {
+        MySQL: "VALUES(" + text.Copy(name) + ")"
+        SQLServer: "[src]." + text.Copy(name)
+        _: "EXCLUDED." + text.Copy(name)
+    }
+}
+
+fn upsertClause(dialect SqlDialect, targets [String], $assignments String) String {
+    match dialect {
+        MySQL: {
+            if assignments != "" return " ON DUPLICATE KEY UPDATE " + assignments
+            const anchor = SqlIdentifier(dialect, targets[0])
+            return " ON DUPLICATE KEY UPDATE " + text.Copy(anchor) + " = " + anchor
+        }
+        _: {}
+    }
+    var columns = ""
+    var separator = ""
+    for column in targets {
+        columns = columns + text.Copy(separator) + SqlIdentifier(dialect, column)
         separator = ", "
     }
     const resolution = if assignments == "" { "DO NOTHING" } else { "DO UPDATE SET " + assignments }
-    const SqlFragment { Text Parameters } = CompileInsert(dialect, table, $proposed)
-    .Ok(SqlFragment { Text = Text + " ON CONFLICT (" + columns + ") " + resolution Parameters = Parameters })
+    " ON CONFLICT (" + columns + ") " + resolution
+}
+
+fn compileMerge(
+    table String, $row Row, targets [String], assignments String
+) Result<SqlFragment, UpsertError> {
+    var proposed = row
+    var matchColumns = ""
+    var separator = ""
+    for field in targets {
+        match proposed.Get(field) {
+            None: { return .Err(.MatchColumnOmitted(text.Copy(field))) }
+            Some(value): {}
+        }
+        const name = SqlIdentifier(.SQLServer, field)
+        matchColumns = matchColumns + text.Copy(separator) + "[tgt]." + text.Copy(name) + " = [src]." + name
+        separator = " AND "
+    }
+
+    var compiler = sqlFilterCompiler { dialect = .SQLServer reversed = collections.NewList<Value>() }
+    var pending = TakeCells($proposed)
+    var names = ""
+    var placeholders = ""
+    var sources = ""
+    separator = ""
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(cell): {
+                const Cell { Column Value } = cell
+                const name = SqlIdentifier(.SQLServer, Column)
+                names = names + text.Copy(separator) + text.Copy(name)
+                placeholders = placeholders + text.Copy(separator) + compiler.bind($Value)
+                sources = sources + text.Copy(separator) + "[src]." + name
+                separator = ", "
+            }
+            None: {}
+        }
+    }
+    const matched = if assignments == "" { "" } else { " WHEN MATCHED THEN UPDATE SET " + text.Copy(assignments) }
+    const insert = " WHEN NOT MATCHED THEN INSERT (" + text.Copy(names) + ") VALUES (" + sources + ");"
+    const sql = "MERGE INTO " + SqlIdentifier(.SQLServer, table) +
+        " WITH (HOLDLOCK) AS [tgt] USING (VALUES (" + placeholders + ")) AS [src] (" + names +
+        ") ON " + matchColumns + matched + insert
+    .Ok(compiler.finish($sql))
 }

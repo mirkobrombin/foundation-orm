@@ -1,0 +1,41 @@
+package orm
+
+import std.text
+
+test "upserts render dialect-specific duplicate-key and merge clauses" {
+    const targets = ["tenant", "id"]
+    const updates = ["name"]
+    const skipped [0]String = []
+    const mysql = CompileUpsert(.MySQL, "users", sampleUpsert(), targets, updates) else failure {
+        panic("cannot compile MySQL upsert")
+    }
+    expect(text.EndsWith(mysql.Text, " ON DUPLICATE KEY UPDATE `name` = VALUES(`name`)"))
+    expect(mysql.Parameters.Len() == 3)
+    const anchored = CompileUpsert(.MySQL, "users", sampleUpsert(), targets, skipped) else failure {
+        panic("cannot compile MySQL no-op upsert")
+    }
+    expect(text.EndsWith(anchored.Text, " ON DUPLICATE KEY UPDATE `tenant` = `tenant`"))
+
+    const merge = CompileUpsert(.SQLServer, "users", sampleUpsert(), targets, updates) else failure {
+        panic("cannot compile SQL Server upsert")
+    }
+    const expected = "MERGE INTO [users] WITH (HOLDLOCK) AS [tgt] USING (VALUES (@p1, @p2, @p3))" +
+        " AS [src] ([id], [tenant], [name]) ON [tgt].[tenant] = [src].[tenant] AND [tgt].[id] = [src].[id]" +
+        " WHEN MATCHED THEN UPDATE SET [name] = [src].[name]" +
+        " WHEN NOT MATCHED THEN INSERT ([id], [tenant], [name]) VALUES ([src].[id], [src].[tenant], [src].[name]);"
+    expect(merge.Text == expected)
+    expect(merge.Parameters.Len() == 3)
+    const missing = ["unknown"]
+    expect(match CompileUpsert(.SQLServer, "users", sampleUpsert(), missing, skipped) {
+        Ok(sql): false
+        Err(error): match error { MatchColumnOmitted(column): column == "unknown" _: false }
+    })
+}
+
+fn sampleUpsert() Row {
+    var row = NewRow()
+    row.Set("id", Value { Kind = .Integer Integer = 4 })
+    row.Set("tenant", Value { Kind = .Integer Integer = 8 })
+    row.Set("name", Value { Kind = .Text Text = "a name" })
+    row
+}
