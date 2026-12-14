@@ -1,0 +1,118 @@
+package orm
+
+import std.collections
+import std.text
+
+enum PendingOperation {
+    Insert
+    Update
+    Delete
+}
+
+struct PendingStatement {
+    Table String
+    Operation PendingOperation
+    Command SqlFragment
+}
+
+// Compiles pending work and bindings without sending a command or accepting changes.
+fn PendingSQL(dialect SqlDialect, &work [WorkItem]) Result<own collections.List<PendingStatement>, StoreError> {
+    var pending = collections.NewList<PendingStatement>()
+    var index usize = 0
+    while index < len(work) {
+        const patch = work[index].patch()
+        if pendingWork(work[index].Entry.state, patch) {
+            const statement = previewWork(dialect, &work[index], $patch) else failure { return .Err(failure) }
+            pending.PushFront($statement)
+        }
+        index += 1
+    }
+    .Ok(inSqlOrder($pending))
+}
+
+fn previewWork(dialect SqlDialect, &item WorkItem, $patch Row) Result<PendingStatement, StoreError> {
+    const table = text.Copy(item.Table)
+    if isAdded(item.Entry.state) {
+        const command = previewInsert(dialect, table, &item) else failure { return .Err(failure) }
+        return .Ok(PendingStatement { Table = table Operation = .Insert Command = command })
+    }
+
+    const key = previewKeyFilter(&item) else failure { return .Err(failure) }
+    var predicate = key
+    var changes = patch
+    const version = text.Copy(item.Entry.versionColumn)
+    if version != "" {
+        const expected = item.Entry.loadedVersion() else failure { return .Err(failure) }
+        predicate = And($predicate, Where(Condition {
+            Column = text.Copy(version) Operator = .Equal Value = Value { Kind = .Integer Integer = expected }
+        }))
+        if isUnchanged(item.Entry.state) {
+            if expected == 9223372036854775807 return .Err(.InvalidVersion)
+            changes.Set($version, Value { Kind = .Integer Integer = expected + 1 })
+        }
+    }
+    match item.Entry.state {
+        Deleted: {
+            const command = CompileDeleteChecked(dialect, table, $predicate) else { return .Err(.UnsupportedQuery) }
+            .Ok(PendingStatement { Table = table Operation = .Delete Command = command })
+        }
+        _: {
+            const command = CompileUpdate(dialect, table, $changes, $predicate) else { return .Err(.InvalidStatement) }
+            .Ok(PendingStatement { Table = table Operation = .Update Command = command })
+        }
+    }
+}
+
+fn previewInsert(dialect SqlDialect, table String, &item WorkItem) Result<SqlFragment, StoreError> {
+    const column = text.Copy(item.Entry.generatedColumn)
+    if column != "" return .Ok(CompileGeneratedInsert(dialect, table, column, item.Entry.variantInsertRow()))
+    var row = item.Entry.variantInsertRow()
+    match replace item.Entry.composite with .None {
+        Some(key): {
+            var linked = key
+            row.Apply(linked.Values())
+            item.Entry.composite = .Some($linked)
+        }
+        None: row.Set(item.previewPrimaryKey(), item.Entry.Key.Copy())
+    }
+    .Ok(CompileInsert(dialect, table, $row))
+}
+
+fn previewKeyFilter(&item WorkItem) Result<own Filter, StoreError> {
+    match replace item.Entry.composite with .None {
+        Some(key): {
+            var linked = key
+            const predicate = linked.Filter()
+            item.Entry.composite = .Some($linked)
+            .Ok($predicate)
+        }
+        None: .Ok(Where(Condition {
+            Column = item.previewPrimaryKey() Operator = .Equal Value = item.Entry.Key.Copy()
+        }))
+    }
+}
+
+methods WorkItem {
+    fn previewPrimaryKey(&self) String {
+        var scanned = collections.NewList<ColumnDef>()
+        var key = "id"
+        while !self.columns.IsEmpty() {
+            match self.columns.PopFront() {
+                Some(column): {
+                    const primary = column.PrimaryKey
+                    if primary { key = text.Copy(column.Name) }
+                    scanned.PushFront($column)
+                    if primary break
+                }
+                None: {}
+            }
+        }
+        while !scanned.IsEmpty() {
+            match scanned.PopFront() {
+                Some(column): self.columns.PushFront($column)
+                None: {}
+            }
+        }
+        key
+    }
+}

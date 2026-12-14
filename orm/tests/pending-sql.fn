@@ -1,0 +1,47 @@
+package orm
+
+import std.text
+
+test "pending SQL previews generated inserts, guarded changes and deletes without accepting work" {
+    const columns = [
+        ColumnDef { Name = "user_id" Type = .Integer PrimaryKey = true AutoIncrement = true },
+        ColumnDef { Name = "name" Type = .Text },
+        ColumnDef { Name = "revision" Type = .Integer }
+    ]
+    var before = NewRow()
+    before.Set("name", Value { Kind = .Text Text = "before" })
+    before.Set("revision", Value { Kind = .Integer Integer = 4 })
+    var changed = Attach(Value { Kind = .Integer Integer = 8 }, $before)
+    changed.GuardVersion("revision")
+    changed.Entity.Set("name", Value { Kind = .Text Text = "O'Brien" })
+    var deleted = Attach(Value { Kind = .Integer Integer = 9 }, NewRow())
+    deleted.Remove()
+    var work = [
+        Track("users", columns, AddGenerated("user_id", NewRow())),
+        Track("users", columns, $changed),
+        Track("users", columns, $deleted)
+    ]
+    const compiled = PendingSQL(.PostgreSQL, &work) else { panic("cannot compile pending writes") }
+    var statements = compiled
+    const insert = match statements.PopFront() { Some(value): value None: { panic("missing insert") } }
+    expect(match insert.Operation { Insert: true _: false })
+    expect(insert.Command.Text == "INSERT INTO \"users\" DEFAULT VALUES RETURNING \"user_id\"")
+    const update = match statements.PopFront() { Some(value): value None: { panic("missing update") } }
+    const PendingStatement { Table Operation Command } = update
+    const SqlFragment { Text Parameters } = Command
+    expect(match Operation { Update: true _: false })
+    expect(text.Contains(Text, "\"user_id\" = $3"))
+    expect(text.Contains(Text, "\"revision\" = $4"))
+    expect(!text.Contains(Text, "O'Brien"))
+    var bound = Parameters
+    expect(match bound.PopFront() { Some(value): value.Text == "O'Brien" None: false })
+    expect(match bound.PopFront() { Some(value): value.Integer == 5 None: false })
+    expect(match bound.PopFront() { Some(value): value.Integer == 8 None: false })
+    expect(match bound.PopFront() { Some(value): value.Integer == 4 None: false })
+    const removal = match statements.PopFront() { Some(value): value None: { panic("missing delete") } }
+    expect(removal.Command.Text == "DELETE FROM \"users\" WHERE \"user_id\" = $1")
+    expect(match work[0].Entry.Key.Kind { Null: true _: false })
+    expect(match work[2].Entry.State() { Deleted: true _: false })
+    const repeated = PendingSQL(.PostgreSQL, &work) else { panic("preview consumed tracked work") }
+    expect(repeated.Len() == 3)
+}
