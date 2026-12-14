@@ -138,34 +138,8 @@ struct Provider implements orm.Provider, orm.MigrationStore, orm.BulkWriter {
     fn read(
         &self, table String, sql String, $parameters own collections.List<orm.Value>
     ) Result<own collections.List<orm.Row>, orm.StoreError> {
-        const prepared = self.connection.Prepare(sql) else failure { return .Err(storeError(failure)) }
-        var statement = prepared
-        bindParameters(&statement, $parameters) else failure { return .Err(failure) }
-        var results = collections.NewList<orm.Row>()
-        while true {
-            const step = statement.Step() else failure { return .Err(storeError(failure)) }
-            match step {
-                Done: { return .Ok(inOrder($results)) }
-                Row: {
-                    const row = self.readRow(table, statement) else failure { return .Err(failure) }
-                    results.PushFront($row)
-                }
-            }
-        }
-        .Ok($results)
-    }
-
-    fn readRow(&self, table String, statement Statement) Result<orm.Row, orm.StoreError> {
-        var row = orm.NewRow()
-        var index i32 = 0
-        while index < statement.ColumnCount() {
-            const name = statement.ColumnName(index) else failure { return .Err(storeError(failure)) }
-            const asBoolean = match self.booleans.Get(columnKey(table, name)) { Some(value): true None: false }
-            const value = readValue(statement, index, asBoolean) else failure { return .Err(failure) }
-            row.Set($name, $value)
-            index += 1
-        }
-        .Ok($row)
+        const cursor = self.openCursor(text.Copy(table), sql, $parameters) else failure { return .Err(failure) }
+        collectRows($cursor)
     }
 }
 
@@ -278,11 +252,7 @@ fn inOrder<T>($items own collections.List<T>) own collections.List<T> {
 
 methods Provider {
     fn Select(&self, $query orm.SelectQuery) Result<own collections.List<orm.Row>, orm.StoreError> {
-        const table = text.Copy(query.Table)
-        const compiled = orm.CompileSelectChecked(.SQLite, $query) else failure {
-            return .Err(.UnsupportedQuery)
-        }
-        const orm.SqlFragment { Text Parameters } = compiled
-        self.read(table, Text, $Parameters)
+        const cursor = self.Stream($query) else failure { return .Err(failure) }
+        collectRows($cursor)
     }
 }

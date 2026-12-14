@@ -1,0 +1,50 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite streams rows in order and releases abandoned and finished statements" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, active INTEGER)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 0), (2, 1)") else failure { panic("cannot seed items") }
+    provider.BooleanColumn("items", "active")
+    var query = orm.SelectFrom("items")
+    query.OrderBy(orm.Sort { Field = orm.ColumnRef { Column = "id" } Descending = true })
+    const stream = provider.Stream($query) else failure { panic("cannot open cursor") }
+    var cursor = stream
+    expect(match cursor.Next() {
+        Ok(next): match next {
+            Some(row): {
+                var fields = row
+                match fields.Get("active") {
+                    Some(value): match value.Kind { Boolean: value.Boolean _: false }
+                    None: false
+                }
+            }
+            None: false
+        }
+        Err(error): false
+    })
+    expect(match cursor.Next() {
+        Ok(next): match next {
+            Some(row): {
+                var fields = row
+                match fields.Get("id") { Some(value): value.Integer == 1 None: false }
+            }
+            None: false
+        }
+        Err(error): false
+    })
+    expect(match cursor.Next() { Ok(next): match next { None: true Some(row): false } Err(error): false })
+    expect(match cursor.Next() { Ok(next): match next { None: true Some(row): false } Err(error): false })
+    const partial = provider.Stream(orm.SelectFrom("items")) else failure { panic("cannot reopen cursor") }
+    var abandoned = partial
+    expect(match abandoned.Next() {
+        Ok(next): match next { Some(row): true None: false }
+        Err(error): false
+    })
+    discard abandoned
+    provider.Schema("DROP TABLE items") else failure { panic("retained cursor blocked the schema change") }
+}

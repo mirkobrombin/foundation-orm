@@ -1,0 +1,78 @@
+package orm.sqlite
+
+import orm
+import std.collections
+import std.text
+
+// Owns a prepared query. Dropping the cursor finalizes any remaining statement.
+struct Cursor {
+    statement Option<own Statement>
+    table String
+    booleans orm.Row
+
+    // Returns one row and releases the statement on exhaustion or failure.
+    fn Next(&self) Result<Option<orm.Row>, orm.StoreError> {
+        const current = replace self.statement with .None
+        const prepared = match current { Some(statement): statement None: { return .Ok(.None) } }
+        var statement = prepared
+        const step = statement.Step() else failure { return .Err(storeError(failure)) }
+        match step {
+            Done: .Ok(.None)
+            Row: {
+                const row = self.readRow(statement) else failure { return .Err(failure) }
+                self.statement = .Some($statement)
+                .Ok(.Some($row))
+            }
+        }
+    }
+
+    fn readRow(&self, statement Statement) Result<orm.Row, orm.StoreError> {
+        var row = orm.NewRow()
+        var index i32 = 0
+        while index < statement.ColumnCount() {
+            const name = statement.ColumnName(index) else failure { return .Err(storeError(failure)) }
+            const asBoolean = match self.booleans.Get(columnKey(self.table, name)) {
+                Some(value): true
+                None: false
+            }
+            const value = readValue(statement, index, asBoolean) else failure { return .Err(failure) }
+            row.Set($name, $value)
+            index += 1
+        }
+        .Ok($row)
+    }
+}
+
+methods Provider {
+    // Opens a prepared SELECT and binds its arguments before the first read.
+    fn Stream(&self, $query orm.SelectQuery) Result<own Cursor, orm.StoreError> {
+        const table = text.Copy(query.Table)
+        const compiled = orm.CompileSelectChecked(.SQLite, $query) else failure {
+            return .Err(.UnsupportedQuery)
+        }
+        const orm.SqlFragment { Text Parameters } = compiled
+        self.openCursor($table, Text, $Parameters)
+    }
+
+    fn openCursor(
+        &self, $table String, sql String, $parameters own collections.List<orm.Value>
+    ) Result<own Cursor, orm.StoreError> {
+        const prepared = self.connection.Prepare(sql) else failure { return .Err(storeError(failure)) }
+        var statement = prepared
+        bindParameters(&statement, $parameters) else failure { return .Err(failure) }
+        .Ok(own Cursor { statement = .Some($statement) table = table booleans = self.booleans.Copy() })
+    }
+}
+
+fn collectRows($source own Cursor) Result<own collections.List<orm.Row>, orm.StoreError> {
+    var cursor = source
+    var rows = collections.NewList<orm.Row>()
+    while true {
+        const next = cursor.Next() else failure { return .Err(failure) }
+        match next {
+            Some(row): rows.PushFront($row)
+            None: { return .Ok(inOrder($rows)) }
+        }
+    }
+    .Ok($rows)
+}
