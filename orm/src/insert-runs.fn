@@ -1,0 +1,58 @@
+package orm
+
+import std.collections
+
+// Groups consecutive rows by column shape and splits statements at the bind budget.
+fn CompileInsertRuns(
+    dialect SqlDialect, table String, $rows own collections.List<Row>, bindLimit i32
+) Result<own collections.List<SqlFragment>, WriteError> {
+    var pending = rows
+    var run = collections.NewList<Row>()
+    var compiled = collections.NewList<SqlFragment>()
+    var shape = NewRow()
+    var capacity i32 = 0
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(next): {
+                var row = next
+                if !run.IsEmpty() && (run.Len() >= capacity || !sameInsertColumns(&shape, &row)) {
+                    const statement = CompileInsertBatch(dialect, table, inSqlOrder($run)) else failure {
+                        return .Err(failure)
+                    }
+                    compiled.PushFront($statement)
+                    run = collections.NewList<Row>()
+                }
+                if run.IsEmpty() {
+                    shape = row.Copy()
+                    capacity = if row.IsEmpty() { 1 } else { bindLimit / row.Len() }
+                }
+                run.PushFront($row)
+            }
+            None: {}
+        }
+    }
+    if !run.IsEmpty() {
+        const statement = CompileInsertBatch(dialect, table, inSqlOrder($run)) else failure {
+            return .Err(failure)
+        }
+        compiled.PushFront($statement)
+    }
+    .Ok(inSqlOrder($compiled))
+}
+
+fn sameInsertColumns(&left Row, &right Row) bool {
+    if left.Len() != right.Len() return false
+    var pending = TakeCells(left.Copy())
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(cell): {
+                match right.Get(cell.Column) {
+                    None: { return false }
+                    Some(value): {}
+                }
+            }
+            None: {}
+        }
+    }
+    true
+}

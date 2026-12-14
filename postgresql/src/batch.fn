@@ -1,0 +1,57 @@
+package orm.postgresql
+
+import orm
+import std.collections
+
+methods Provider {
+    fn InsertBatch(&self, table String, $rows own collections.List<orm.Row>) Result<void, orm.StoreError> {
+        if rows.IsEmpty() return .Ok
+        const plan = orm.CompileInsertRuns(.PostgreSQL, table, $rows, 65535) else failure {
+            return .Err(.InvalidStatement)
+        }
+        const nested = self.transactionState() == 2
+        if nested {
+            self.Schema("SAVEPOINT orm_insert_batch") else failure { return .Err(failure) }
+        } else {
+            self.Begin() else failure { return .Err(failure) }
+        }
+        self.writeInsertRuns($plan) else failure {
+            self.rollbackInsertBatch(nested)
+            return .Err(failure)
+        }
+        if nested {
+            self.Schema("RELEASE SAVEPOINT orm_insert_batch") else failure {
+                self.rollbackInsertBatch(nested)
+                return .Err(failure)
+            }
+        } else {
+            self.Commit() else failure {
+                self.rollbackInsertBatch(nested)
+                return .Err(failure)
+            }
+        }
+        .Ok
+    }
+
+    fn writeInsertRuns(&self, $plan own collections.List<orm.SqlFragment>) Result<void, orm.StoreError> {
+        var pending = plan
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(statement): {
+                    const affected = self.write($statement) else failure { return .Err(failure) }
+                }
+                None: {}
+            }
+        }
+        .Ok
+    }
+
+    fn rollbackInsertBatch(&self, nested bool) void {
+        if nested {
+            discard self.Schema("ROLLBACK TO SAVEPOINT orm_insert_batch")
+            discard self.Schema("RELEASE SAVEPOINT orm_insert_batch")
+        } else {
+            discard self.Rollback()
+        }
+    }
+}

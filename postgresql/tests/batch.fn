@@ -1,0 +1,56 @@
+package orm.postgresql
+
+import orm
+import std.collections
+import std.env
+import std.text
+
+test "PostgreSQL batch inserts preserve defaults and recover an enclosing transaction" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const opened = OpenProvider(dsn) else { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Schema("CREATE TEMP TABLE batches (id bigint PRIMARY KEY, label text NOT NULL DEFAULT 'default')") else {
+        panic("cannot create batch table")
+    }
+    provider.Begin() else { panic("cannot begin transaction") }
+    provider.Insert("batches", batchKey(1), orm.NewRow()) else { panic("cannot insert earlier row") }
+    var broken = collections.NewList<orm.Row>()
+    broken.PushFront(batchRow(1, "duplicate"))
+    broken.PushFront(batchRow(2, ""))
+    expect(match provider.InsertBatch("batches", $broken) {
+        Ok: false
+        Err(error): match error { DuplicateKey: true _: false }
+    })
+    expect(match provider.Find("batches", batchKey(2)) {
+        Ok(row): match row { None: true Some(value): false }
+        Err(error): false
+    })
+
+    var rows = collections.NewList<orm.Row>()
+    rows.PushFront(batchRow(4, "four"))
+    rows.PushFront(batchRow(3, "three"))
+    rows.PushFront(batchRow(2, ""))
+    provider.InsertBatch("batches", $rows) else { panic("cannot insert corrected batch") }
+    provider.Commit() else { panic("cannot commit transaction") }
+    const loaded = provider.Find("batches", batchKey(2)) else { panic("cannot read batch row") }
+    const found = match loaded { Some(row): row None: { panic("missing batch row") } }
+    var row = found
+    expect(match row.Get("label") { Some(value): value.Text == "default" None: false })
+}
+
+fn batchKey(id i64) orm.Value {
+    orm.Value { Kind = .Integer Integer = id }
+}
+
+fn batchRow(id i64, label String) orm.Row {
+    var row = orm.NewRow()
+    row.Set("id", batchKey(id))
+    if label != "" {
+        row.Set("label", orm.Value { Kind = .Text Text = text.Copy(label) })
+    }
+    row
+}
