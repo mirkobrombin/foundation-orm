@@ -1,0 +1,37 @@
+name: MongoDB
+
+on:
+  push:
+    paths:
+      - '.github/workflows/mongodb.yml'
+      - 'mongodb/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mongodb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017/tcp
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'quit(db.runCommand({ping:1}).ok ? 0 : 1)'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
+        with:
+          foundation-version: 1.4.14
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmongoc-dev libbson-dev
+      - run: foundationc test mongodb
+        env:
+          ORM_MONGODB_TEST_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports[27017] }}/orm?serverSelectionTimeoutMS=5000

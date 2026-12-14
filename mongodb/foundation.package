@@ -1,0 +1,11 @@
+format foundation.package/v1
+name orm.mongodb
+version 0.1.0
+language 1
+fcs strict
+native_library c
+native_name orm_mongodb
+source src
+test_source tests
+native_link mongoc-1.0
+native_link bson-1.0

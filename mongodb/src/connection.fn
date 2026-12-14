@@ -1,0 +1,171 @@
+package orm.mongodb
+
+import std.bytes
+import std.json
+import std.text
+
+enum Error {
+    Allocation
+    UnsupportedAbi
+    InvalidText
+    InvalidDocument
+    InvalidConnection
+    WriteFailed
+    ReadFailed
+}
+
+struct Client {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: this value owns the MongoDB client.
+        unsafe { closeClient(self.handle) }
+    }
+
+    fn Insert(&self, database String, table String, source String) Result<void, Error> {
+        const collection = self.collection(database, table) else failure { return .Err(failure) }
+        const data = parseDocument(source) else failure { return .Err(failure) }
+        // SAFETY: the collection and document owners stay alive through the synchronous write.
+        unsafe {
+            if !insertDocument(collection.handle, data.handle, null<*const void>(), null<*void>(), null<*void>()) {
+                return .Err(.WriteFailed)
+            }
+        }
+        .Ok
+    }
+
+    fn Find(
+        &self, database String, table String, filter String, options String,
+        visit fn($json.Value) Result<bool, Error>
+    ) Result<void, Error> {
+        const collection = self.collection(database, table) else failure { return .Err(failure) }
+        const predicate = parseDocument(filter) else failure { return .Err(failure) }
+        const settings = parseDocument(options) else failure { return .Err(failure) }
+        // SAFETY: the client, collection, and BSON query owners stay live until the cursor is released.
+        unsafe {
+            const handle = findDocuments(collection.handle, predicate.handle, settings.handle, null<*const void>())
+            if isNull(handle) return .Err(.Allocation)
+            const documents = own cursor { handle = handle }
+            return documents.visit(visit)
+        }
+    }
+
+    fn collection(self, database String, name String) Result<own collection, Error> {
+        const schema = copyText(database) else failure { return .Err(failure) }
+        const table = copyText(name) else failure {
+            // SAFETY: the first name was allocated locally and has not been passed to libmongoc.
+            unsafe { release(schema) }
+            return .Err(failure)
+        }
+        // SAFETY: collectionFor copies the two NUL-terminated names and allocates its own handle.
+        unsafe {
+            const handle = collectionFor(self.handle, schema, table)
+            release(schema)
+            release(table)
+            if isNull(handle) return .Err(.Allocation)
+            return .Ok(own collection { handle = handle })
+        }
+    }
+}
+
+fn Open(uri String) Result<own Client, Error> {
+    if sizeOf<usize>() != sizeOf<i64>() return .Err(.UnsupportedAbi)
+    const source = copyText(uri) else failure { return .Err(failure) }
+    // SAFETY: libmongoc initializes its process state once and copies the NUL-terminated URI.
+    unsafe {
+        initializeDriver()
+        const handle = openClient(source)
+        release(source)
+        if isNull(handle) return .Err(.InvalidConnection)
+        return .Ok(own Client { handle = handle })
+    }
+}
+
+struct collection {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: the client remains live throughout the collection's scoped ownership.
+        unsafe { closeCollection(self.handle) }
+    }
+}
+
+struct bsonDocument {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: this owner holds one allocated BSON document.
+        unsafe { closeBson(self.handle) }
+    }
+}
+
+struct cursor {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: the cursor stays inside the live client and collection scope.
+        unsafe { closeCursor(self.handle) }
+    }
+
+    fn visit(self, visit fn($json.Value) Result<bool, Error>) Result<void, Error> {
+        // SAFETY: each output document is copied before advancing the cursor.
+        unsafe {
+            var item = null<*const void>()
+            while nextDocument(self.handle, addressOf(item)) {
+                const data = readDocument(item) else failure { return .Err(failure) }
+                const next = visit($data) else failure { return .Err(failure) }
+                if !next return .Ok
+            }
+            if cursorFailed(self.handle, null<*void>(), null<**const void>()) return .Err(.ReadFailed)
+        }
+        .Ok
+    }
+}
+
+fn parseDocument(source String) Result<own bsonDocument, Error> {
+    const input = copyText(source) else failure { return .Err(failure) }
+    // SAFETY: libbson reads the input only during parsing and owns the returned BSON buffer.
+    unsafe {
+        const handle = bsonFromJson(input, -1, null<*void>())
+        release(input)
+        if isNull(handle) return .Err(.InvalidDocument)
+        return .Ok(own bsonDocument { handle = handle })
+    }
+}
+
+fn readDocument(document *const void) Result<json.Value, Error> {
+    // SAFETY: the cursor owns the BSON document and libbson allocates a separate JSON string.
+    unsafe {
+        var length usize = 0
+        const data = bsonToJson(document, addressOf(length))
+        if isNull(data) return .Err(.Allocation)
+        const copied = bytes.CopyFromRaw(data, u64.From(length))
+        releaseBsonMemory(data)
+        const raw = copied else { return .Err(.InvalidText) }
+        const source = raw.Text() else { return .Err(.InvalidText) }
+        const parsed = json.Parse(source) else { return .Err(.InvalidDocument) }
+        return .Ok($parsed)
+    }
+}
+
+fn copyText(value String) Result<*u8, Error> {
+    const length = text.ByteLen(value)
+    var index u64 = 0
+    while index < length {
+        const byte = text.ByteAt(value, index) else { return .Err(.InvalidText) }
+        if byte == 0 return .Err(.InvalidText)
+        index += 1
+    }
+    const data = bytes.FromText(value)
+    // SAFETY: allocate the entire text buffer plus its terminator.
+    unsafe {
+        const output = allocate(usize.From(length + 1))
+        if isNull(output) return .Err(.Allocation)
+        data.CopyToRaw(output, length + 1) else {
+            release(output)
+            return .Err(.InvalidText)
+        }
+        *(output + usize.From(length)) = 0
+        return .Ok(output)
+    }
+}

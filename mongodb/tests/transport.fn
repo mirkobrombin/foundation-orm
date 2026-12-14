@@ -1,0 +1,27 @@
+package orm.mongodb
+
+import std.env
+import std.json
+import std.text
+
+test "MongoDB native transport writes and reads extended JSON" {
+    const configured = env.Get("ORM_MONGODB_TEST_URI") else { panic("cannot read MongoDB fixture URI") }
+    const uri = match configured {
+        Some(value): value
+        None: { panic("set ORM_MONGODB_TEST_URI for the native MongoDB tests") }
+    }
+    const opened = Open(uri) else { panic("cannot open MongoDB fixture") }
+    var client = opened
+    client.Insert("orm", "transport_items", "{\"_id\":1,\"label\":\"a'b\",\"number\":{\"$numberLong\":\"9007199254740993\"}}") else {
+        panic("cannot insert BSON fixture")
+    }
+    var matched i32 = 0
+    client.Find("orm", "transport_items", "{\"_id\":1}", "{}", fn($document json.Value) Result<bool, Error> capture(&matched) {
+        const encoded = json.Stringify($document) else { return .Err(.InvalidDocument) }
+        expect(text.Contains(encoded, "\"label\":\"a'b\""))
+        expect(text.Contains(encoded, "\"$numberLong\":\"9007199254740993\""))
+        matched += 1
+        .Ok(true)
+    }) else { panic("cannot read BSON fixture") }
+    expect(matched == 1)
+}

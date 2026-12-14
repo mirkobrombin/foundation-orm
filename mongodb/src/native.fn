@@ -1,0 +1,24 @@
+package orm.mongodb
+
+extern c fn allocate(size usize) *u8 as malloc
+extern c fn release(data *void) void as free
+
+extern c fn initializeDriver() void as mongoc_init
+extern c fn openClient(uri *const u8) *void as mongoc_client_new
+extern c fn closeClient(client *void) void as mongoc_client_destroy
+extern c fn collectionFor(client *void, database *const u8, name *const u8) *void as mongoc_client_get_collection
+extern c fn closeCollection(collection *void) void as mongoc_collection_destroy
+extern c fn insertDocument(
+    collection *void, document *const void, options *const void, reply *void, errors *void
+) bool as mongoc_collection_insert_one
+extern c fn findDocuments(
+    collection *void, predicate *const void, options *const void, preferences *const void
+) *void as mongoc_collection_find_with_opts
+extern c fn nextDocument(cursor *void, document **const void) bool as mongoc_cursor_next
+extern c fn cursorFailed(cursor *void, errors *void, reply **const void) bool as mongoc_cursor_error_document
+extern c fn closeCursor(cursor *void) void as mongoc_cursor_destroy
+
+extern c fn bsonFromJson(source *const u8, length i64, errors *void) *void as bson_new_from_json
+extern c fn bsonToJson(document *const void, length *usize) *u8 as bson_as_canonical_extended_json
+extern c fn closeBson(document *void) void as bson_destroy
+extern c fn releaseBsonMemory(data *void) void as bson_free
