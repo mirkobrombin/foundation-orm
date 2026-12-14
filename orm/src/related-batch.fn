@@ -10,17 +10,17 @@ struct RelatedMatch<T> {
     Entity T
 }
 
-// Loads direct relations for a batch of owner keys with one filtered read.
+// Loads direct relations for a batch of owner keys with filtered split queries.
 fn ReadRelatedBatch<T>(
     &provider Provider, mapper Mapper<T>, owners [Value], relation Relation, $filter own Filter
 ) Result<own collections.List<RelatedMatch<T>>, ReadError> {
-    const single = match relation.Kind {
-        OneToMany: false
-        ManyToMany: { return .Err(.Store(.UnsupportedQuery)) }
-        _: true
-    }
     const keys = relatedKeys(owners)
     if keys.IsEmpty() return .Ok(collections.NewList<RelatedMatch<T>>())
+    const single = match relation.Kind {
+        OneToMany: false
+        ManyToMany: { return readLinkedBatch<T>(&provider, mapper, relation, $keys, $filter) }
+        _: true
+    }
 
     var filtered = And(In(Membership {
         Column = text.Copy(relation.ForeignKey)
@@ -65,13 +65,9 @@ fn relatedKeys(values [Value]) own collections.List<Value> {
 }
 
 fn newRelatedKey(&seen Row, value Value) bool {
-    const token = match value.Kind {
-        Null: { return false }
-        Integer: "i" + format.I64(value.Integer)
-        Text: "s" + text.Copy(value.Text)
-        Boolean: if value.Boolean { "true" } else { "false" }
-        Float: if value.Float == 0.0 { "f0" } else { "f" + format.F64(value.Float) }
-        Binary: "b" + text.Copy(value.Text)
+    const token = match relatedToken(value) {
+        Some(found): found
+        None: { return false }
     }
     match seen.Get(token) {
         Some(found): false
@@ -80,4 +76,16 @@ fn newRelatedKey(&seen Row, value Value) bool {
             true
         }
     }
+}
+
+fn relatedToken(value Value) Option<String> {
+    const token = match value.Kind {
+        Null: { return .None }
+        Integer: "i" + format.I64(value.Integer)
+        Text: "s" + text.Copy(value.Text)
+        Boolean: if value.Boolean { "true" } else { "false" }
+        Float: if value.Float == 0.0 { "f0" } else { "f" + format.F64(value.Float) }
+        Binary: "b" + text.Copy(value.Text)
+    }
+    .Some($token)
 }

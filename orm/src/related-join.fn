@@ -1,0 +1,159 @@
+package orm
+
+import std.collections
+import std.text
+
+struct relatedLink {
+    Owner Value
+    Token String
+    Sequence i32
+}
+
+struct relatedTarget {
+    Token String
+    Fields Row
+}
+
+struct linkedRow {
+    Owner Value
+    Sequence i32
+    Fields Row
+}
+
+fn readLinkedBatch<T>(
+    &provider Provider, mapper Mapper<T>, relation Relation,
+    $owners own collections.List<Value>, $filter own Filter
+) Result<own collections.List<RelatedMatch<T>>, ReadError> {
+    var linkFilter = In(Membership { Column = text.Copy(relation.JoinLocalKey) Values = owners })
+    const found = provider.Execute(relation.JoinTable, &linkFilter, Page {}) else failure {
+        return .Err(.Store(failure))
+    }
+    var rows = found
+    var links = collections.NewList<relatedLink>()
+    var targetKeys = collections.NewList<Value>()
+    var seen = NewRow()
+    while !rows.IsEmpty() {
+        match rows.PopFront() {
+            Some(row): {
+                var fields = row
+                const owner = linkedValue(&fields, relation.JoinLocalKey) else failure { return .Err(failure) }
+                const target = linkedValue(&fields, relation.JoinForeignKey) else failure { return .Err(failure) }
+                match relatedToken(target) {
+                    Some(token): {
+                        const sequence = links.Len()
+                        links.PushFront(relatedLink { Owner = owner Token = token Sequence = sequence })
+                        if newRelatedKey(&seen, target) {
+                            targetKeys.PushFront($target)
+                        }
+                    }
+                    None: {}
+                }
+            }
+            None: {}
+        }
+    }
+    if targetKeys.IsEmpty() return .Ok(collections.NewList<RelatedMatch<T>>())
+
+    var targetFilter = And(In(Membership {
+        Column = text.Copy(relation.ForeignKey) Values = inSqlOrder($targetKeys)
+    }), $filter)
+    const targets = provider.Execute(relation.TargetTable, &targetFilter, Page {}) else failure {
+        return .Err(.Store(failure))
+    }
+    const indexed = indexRelatedTargets(relation.ForeignKey, $targets) else failure { return .Err(failure) }
+    const matched = matchRelatedLinks($links, $indexed)
+    var ordered = collections.Sort<linkedRow>($matched, compareLinkedRows)
+    var result = collections.NewList<RelatedMatch<T>>()
+    while !ordered.IsEmpty() {
+        match ordered.PopFront() {
+            Some(row): {
+                const linkedRow { Owner Fields Sequence } = row
+                const entity = mapper.Decode($Fields) else failure { return .Err(.Mapping(failure)) }
+                result.PushFront(RelatedMatch<T> { OwnerKey = Owner Entity = entity })
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($result))
+}
+
+fn linkedValue(&fields Row, column String) Result<Value, ReadError> {
+    match fields.Get(column) {
+        Some(value): .Ok($value)
+        None: .Err(.Mapping(.MissingColumn(text.Copy(column))))
+    }
+}
+
+fn indexRelatedTargets(
+    column String, $values own collections.List<Row>
+) Result<own collections.List<relatedTarget>, ReadError> {
+    var rows = values
+    var targets = collections.NewList<relatedTarget>()
+    while !rows.IsEmpty() {
+        match rows.PopFront() {
+            Some(row): {
+                var fields = row
+                const key = linkedValue(&fields, column) else failure { return .Err(failure) }
+                match relatedToken(key) {
+                    Some(token): targets.PushFront(relatedTarget { Token = token Fields = fields })
+                    None: {}
+                }
+            }
+            None: {}
+        }
+    }
+    .Ok(collections.Sort<relatedTarget>($targets, compareRelatedTargets))
+}
+
+fn matchRelatedLinks(
+    $values own collections.List<relatedLink>, $rows own collections.List<relatedTarget>
+) own collections.List<linkedRow> {
+    var links = collections.Sort<relatedLink>($values, compareRelatedLinks)
+    var targets = rows
+    var target = targets.PopFront()
+    var results = collections.NewList<linkedRow>()
+    while !links.IsEmpty() {
+        match links.PopFront() {
+            Some(link): {
+                const relatedLink { Owner Token Sequence } = link
+                var searching = true
+                while searching {
+                    match replace target with .None {
+                        Some(found): {
+                            var candidate = found
+                            const position = text.Compare(candidate.Token, Token)
+                            if position < 0 {
+                                target = targets.PopFront()
+                                continue
+                            }
+                            if position == 0 {
+                                results.PushFront(linkedRow {
+                                    Owner = Owner.Copy() Sequence = Sequence Fields = candidate.Fields.Copy()
+                                })
+                            }
+                            target = .Some($candidate)
+                            searching = false
+                        }
+                        None: { searching = false }
+                    }
+                }
+            }
+            None: {}
+        }
+    }
+    results
+}
+
+fn compareRelatedLinks(left relatedLink, right relatedLink) i32 {
+    text.Compare(left.Token, right.Token)
+}
+
+fn compareRelatedTargets(left relatedTarget, right relatedTarget) i32 {
+    text.Compare(left.Token, right.Token)
+}
+
+fn compareLinkedRows(left linkedRow, right linkedRow) i32 {
+    if left.Sequence < right.Sequence return -1
+    if left.Sequence > right.Sequence return 1
+    0
+}

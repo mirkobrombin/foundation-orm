@@ -105,3 +105,34 @@ test "SQLite batches direct relation keys and keeps the target filter" {
     }
     expect(single.Len() == 2)
 }
+
+test "SQLite batches join-table relations and preserves shared links and filters" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, active INTEGER)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 0)") else failure {
+        panic("cannot seed items")
+    }
+    provider.Schema("CREATE TABLE links (owner_id INTEGER, item_id INTEGER)") else failure {
+        panic("cannot create links")
+    }
+    provider.Schema("INSERT INTO links VALUES (7, 2), (7, 3), (7, 1), (7, 2), (8, 2), (9, 1), (8, NULL)") else failure {
+        panic("cannot seed links")
+    }
+    const owners = [orm.Value { Kind = .Integer Integer = 7 }, orm.Value { Kind = .Integer Integer = 8 }]
+    const linked = orm.Relation {
+        Member = "links" Kind = .ManyToMany TargetTable = "items" LocalKey = "id" ForeignKey = "id"
+        JoinTable = "links" JoinLocalKey = "owner_id" JoinForeignKey = "item_id" OnDelete = .Default
+    }
+    const loaded = orm.ReadRelatedBatch<mappedItem>(&provider, itemMapper {}, owners, linked, activeItems()) else {
+        panic("cannot load linked batch")
+    }
+    var matches = loaded
+    expect(matches.Len() == 4)
+    expect(match matches.PopFront() { Some(item): item.OwnerKey.Integer == 7 && item.Entity.Id == 2 None: false })
+    expect(match matches.PopFront() { Some(item): item.OwnerKey.Integer == 7 && item.Entity.Id == 1 None: false })
+    expect(match matches.PopFront() { Some(item): item.OwnerKey.Integer == 7 && item.Entity.Id == 2 None: false })
+    expect(match matches.PopFront() { Some(item): item.OwnerKey.Integer == 8 && item.Entity.Id == 2 None: false })
+}
