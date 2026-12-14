@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root orm.odbc 0.1.0
+target linux
+native c orm_odbc - sha256:8ff10888cf7b7e72613c728e48088f7032d0531bd1c2bdee2630ef8966760bda

@@ -1,0 +1,20 @@
+package orm.odbc
+
+extern c fn allocate(size usize) *u8 as malloc
+extern c fn release(data *void) void as free
+
+extern c fn allocateHandle(kind i16, parent *void, output **void) i16 as SQLAllocHandle
+extern c fn releaseHandle(kind i16, handle *void) i16 as SQLFreeHandle
+extern c fn environmentAttribute(env *void, option i32, value *void, length i32) i16 as SQLSetEnvAttr
+extern c fn driverConnect(
+    connection *void, window *void, input *const u8, inputLength i16,
+    output *u8, outputCapacity i16, outputLength *i16, completion u16
+) i16 as SQLDriverConnect
+extern c fn disconnect(connection *void) i16 as SQLDisconnect
+extern c fn executeDirect(statement *void, sql *const u8, length i32) i16 as SQLExecDirect
+extern c fn resultColumns(statement *void, count *i16) i16 as SQLNumResultCols
+extern c fn affectedRows(statement *void, count *i64) i16 as SQLRowCount
+extern c fn readDiagnostic(
+    kind i16, handle *void, record i16, state *u8, nativeCode *i32, message *u8,
+    capacity i16, length *i16
+) i16 as SQLGetDiagRec

@@ -1,0 +1,21 @@
+package orm.odbc
+
+test "ODBC opens SQLite and executes statements while retaining diagnostic state" {
+    const opened = Open("Driver=SQLite3;Database=:memory:") else { panic("cannot open the SQLite ODBC fixture") }
+    var connection = opened
+    connection.Command("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)") else {
+        panic("cannot create the ODBC fixture")
+    }
+    const inserted = connection.Command("INSERT INTO items VALUES (1, 'sample'), (2, 'second')") else {
+        panic("cannot insert ODBC fixture rows")
+    }
+    expect(inserted == 2)
+    expect(match connection.Command("INSERT INTO missing_table VALUES (1)") {
+        Ok(count): false
+        Err(error): match error { Driver(diagnostic): diagnostic.State != "" _: false }
+    })
+    const removed = connection.Command("DELETE FROM items WHERE id = 1") else { panic("cannot reuse ODBC connection") }
+    expect(removed == 1)
+    const absent = connection.Command("DELETE FROM items WHERE id = 99") else { panic("cannot execute empty delete") }
+    expect(absent == 0)
+}

@@ -1,0 +1,162 @@
+package orm.odbc
+
+import std.bytes
+import std.text
+
+enum Error {
+    UnsupportedAbi
+    Allocation
+    InvalidText
+    UnexpectedRows
+    Native(i16)
+    Driver(Diagnostic)
+}
+
+struct Diagnostic {
+    State String
+    Code i32
+}
+
+struct Connection {
+    environment *void
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: the connection and its environment are owned by this value.
+        unsafe {
+            discard disconnect(self.handle)
+            discard releaseHandle(2, self.handle)
+            discard releaseHandle(1, self.environment)
+        }
+    }
+
+    // Runs trusted SQL without exposing its statement handle outside the connection.
+    fn Command(&self, sql String) Result<i64, Error> {
+        const input = copyText(sql) else failure { return .Err(failure) }
+        const prepared = self.allocateStatement() else failure {
+            // SAFETY: the SQL buffer has not been passed to a driver.
+            unsafe { release(input) }
+            return .Err(failure)
+        }
+        // SAFETY: the prepared handle and NUL-terminated input are live through SQLExecDirect.
+        unsafe {
+            const status = executeDirect(prepared.handle, input, -3)
+            release(input)
+            if !succeeded(status) && status != 100 return .Err(diagnostic(3, prepared.handle, status))
+        }
+        prepared.Affected()
+    }
+
+    fn allocateStatement(self) Result<own statement, Error> {
+        // SAFETY: ODBC writes a statement handle into the local output slot.
+        unsafe {
+            var handle = null<*void>()
+            const status = allocateHandle(3, self.handle, addressOf(handle))
+            if !succeeded(status) return .Err(diagnostic(2, self.handle, status))
+            return .Ok(own statement { handle = handle })
+        }
+    }
+}
+
+struct statement {
+    handle *void
+
+    fn drop(&self) void {
+        // SAFETY: this statement is dropped within the live connection loan.
+        unsafe { discard releaseHandle(3, self.handle) }
+    }
+
+    fn Affected(self) Result<i64, Error> {
+        // SAFETY: ODBC writes fixed-width values into the checked output slots.
+        unsafe {
+            var columns i16 = 0
+            const described = resultColumns(self.handle, addressOf(columns))
+            if !succeeded(described) return .Err(diagnostic(3, self.handle, described))
+            if columns != 0 return .Err(.UnexpectedRows)
+            var rows i64 = 0
+            const counted = affectedRows(self.handle, addressOf(rows))
+            if !succeeded(counted) return .Err(diagnostic(3, self.handle, counted))
+            return .Ok(rows)
+        }
+    }
+}
+
+fn Open(options String) Result<own Connection, Error> {
+    if sizeOf<usize>() != sizeOf<i64>() return .Err(.UnsupportedAbi)
+    const input = copyText(options) else failure { return .Err(failure) }
+    // SAFETY: output slots are writable and the driver manager consumes a NUL-terminated string.
+    unsafe {
+        var env = null<*void>()
+        const allocated = allocateHandle(1, null<*void>(), addressOf(env))
+        if !succeeded(allocated) {
+            release(input)
+            return .Err(.Native(allocated))
+        }
+        const configured = environmentAttribute(env, 200, pointerFromAddress<*void>(3), 0)
+        if !succeeded(configured) {
+            const failure = diagnostic(1, env, configured)
+            discard releaseHandle(1, env)
+            release(input)
+            return .Err($failure)
+        }
+        var handle = null<*void>()
+        const assigned = allocateHandle(2, env, addressOf(handle))
+        if !succeeded(assigned) {
+            const failure = diagnostic(1, env, assigned)
+            discard releaseHandle(1, env)
+            release(input)
+            return .Err($failure)
+        }
+        const connected = driverConnect(
+            handle, null<*void>(), input, -3, null<*u8>(), 0, null<*i16>(), 0
+        )
+        release(input)
+        if !succeeded(connected) {
+            const failure = diagnostic(2, handle, connected)
+            discard releaseHandle(2, handle)
+            discard releaseHandle(1, env)
+            return .Err($failure)
+        }
+        return .Ok(own Connection { environment = env handle = handle })
+    }
+}
+
+fn diagnostic(kind i16, handle *void, status i16) Error {
+    // SAFETY: SQLSTATE writes five ASCII characters and a terminator. Omit driver messages and connection strings.
+    unsafe {
+        var state [6]u8 = [0, 0, 0, 0, 0, 0]
+        var code i32 = 0
+        const data = addressOf(state[0])
+        const found = readDiagnostic(kind, handle, 1, data, addressOf(code), null<*u8>(), 0, null<*i16>())
+        if !succeeded(found) return .Native(status)
+        const copied = bytes.CopyFromRaw(data, 5) else { return .Native(status) }
+        const label = copied.Text() else { return .Native(status) }
+        return .Driver(Diagnostic { State = label Code = code })
+    }
+}
+
+fn succeeded(status i16) bool {
+    status == 0 || status == 1
+}
+
+fn copyText(value String) Result<*u8, Error> {
+    const length = text.ByteLen(value)
+    var index u64 = 0
+    while index < length {
+        const byte = text.ByteAt(value, index) else { return .Err(.InvalidText) }
+        if byte == 0 return .Err(.InvalidText)
+        index += 1
+    }
+    const data = bytes.FromText(value)
+    // SAFETY: the buffer has space for the text and its terminator.
+    unsafe {
+        const pointer = allocate(usize.From(length + 1))
+        if isNull(pointer) return .Err(.Allocation)
+        data.CopyToRaw(pointer, length + 1) else {
+            release(pointer)
+            return .Err(.InvalidText)
+        }
+        *(pointer + usize.From(length)) = 0
+        return .Ok(pointer)
+    }
+}

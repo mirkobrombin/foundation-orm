@@ -1,0 +1,25 @@
+name: ODBC
+
+on:
+  push:
+    paths:
+      - '.github/workflows/odbc.yml'
+      - 'odbc/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  odbc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
+        with:
+          foundation-version: 1.4.14
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev libsqliteodbc
+      - run: foundationc test odbc
