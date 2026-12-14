@@ -1,6 +1,7 @@
 # orm
 
-An ORM for Foundation Lang based on [go-wormhole](https://github.com/fabricatorsltd/go-wormhole).
+A Foundation Lang ORM with typed queries, change tracking, and code-first migrations.
+Its behavior is based on [go-wormhole](https://github.com/fabricatorsltd/go-wormhole).
 
 ## Packages
 
@@ -31,25 +32,17 @@ same transaction supplied by the adapter.
 
 On SQLite, use `IntrospectSchema` to read live tables and column definitions.
 `IntrospectIndexes` and `IntrospectForeignKeys` expose the index and foreign-key
-metadata used to compare a live database against model definitions.
+metadata. Use `DescribeSnapshot`, `DescribeSchema`, and `DetectDrift` to compare
+the expected schema against the live database.
 
-## Differences from go-wormhole
+## Provider support
 
-- Mapping and tracked edits are explicit Foundation calls. Go's reflection,
-  struct tags, and pointer-based field discovery have no direct counterpart here.
-- `SaveAll` applies changes in the caller's order. A memory provider owns one
-  active transaction and rejects duplicate explicit keys.
-  Equality uses typed values. Rows support null, integers, floats, text, booleans
-  and binary values.
-- The memory query path supports filtering and paging. The SQL compiler emits
-  bound predicates, joins, projections, groups, aggregates, CASE, COALESCE, JSON paths,
-  set operations and subqueries. PostgreSQL vector ordering is rendered as bound pgvector SQL.
-  Native execution currently covers SQLite. Other providers and remaining operators
-  are tracked against the complete Go reference.
-- Snapshots store column definitions in a versioned Foundation format. Index planning uses
-  both index definitions explicitly. SQLite applies supported DDL with transactional history.
-  Rebuilding SQLite tables for incompatible alterations and implementing the other engine
-  migration stores remain open.
+The memory provider runs CRUD, filtering, and paging in process. The SQLite
+provider also executes SQL projections, joins, aggregates, expressions, and
+subqueries, and applies supported DDL with transactional migration history.
+
+The SQL compiler renders PostgreSQL, MySQL, and SQL Server dialects alongside
+SQLite. PostgreSQL vector ordering compiles to parameterized pgvector SQL.
 
 ## Building
 

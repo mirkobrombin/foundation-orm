@@ -1,0 +1,179 @@
+package orm
+
+import std.collections
+import std.text
+
+struct SchemaColumn {
+    Name String
+    SqlType String
+}
+
+struct SchemaTable {
+    Name String
+    Columns own collections.List<SchemaColumn>
+}
+
+enum DriftKind {
+    MissingTable
+    ExtraTable
+    MissingColumn
+    ExtraColumn
+    ColumnType
+}
+
+struct Drift {
+    Kind DriftKind
+    Table String
+    Column String = ""
+    Want String = ""
+    Got String = ""
+
+    fn Message(self) String {
+        const table = text.Copy(self.Table)
+        const column = table + "." + text.Copy(self.Column)
+        match self.Kind {
+            MissingTable: "table " + table + " is missing from the database"
+            ExtraTable: "table " + table + " exists in the database but not the snapshot"
+            MissingColumn: "column " + column + " is missing from the database"
+            ExtraColumn: "column " + column + " exists in the database but not the snapshot"
+            ColumnType: "column " + column + " type changed (snapshot " + text.Copy(self.Want) +
+                ", database " + text.Copy(self.Got) + ")"
+        }
+    }
+}
+
+fn DescribeSnapshot(dialect SqlDialect, $snapshot Snapshot) SchemaTable {
+    const Snapshot { Table Columns } = snapshot
+    var pending = Columns
+    var columns = collections.NewList<SchemaColumn>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): columns.PushFront(SchemaColumn {
+                Name = text.Copy(column.Name)
+                SqlType = resolvedColumnType(dialect, column, column.PrimaryKey && column.AutoIncrement)
+            })
+            None: {}
+        }
+    }
+    SchemaTable { Name = Table Columns = inSqlOrder($columns) }
+}
+
+fn DetectDrift(
+    $snapshot own collections.List<SchemaTable>,
+    $live own collections.List<SchemaTable>
+) own collections.List<Drift> {
+    var expected = collections.Sort($snapshot, compareSchemaTables)
+    var actual = collections.Sort($live, compareSchemaTables)
+    var drifts = collections.NewList<Drift>()
+    while !expected.IsEmpty() || !actual.IsEmpty() {
+        match expected.PopFront() {
+            Some(left): match actual.PopFront() {
+                Some(right): {
+                    const order = compareSchemaTables(left, right)
+                    if order < 0 {
+                        drifts.PushFront(Drift { Kind = .MissingTable Table = text.Copy(left.Name) })
+                        actual.PushFront($right)
+                    } else {
+                        if order > 0 {
+                            drifts.PushFront(Drift { Kind = .ExtraTable Table = text.Copy(right.Name) })
+                            expected.PushFront($left)
+                        } else {
+                            compareSchemaColumns(&drifts, $left, $right)
+                        }
+                    }
+                }
+                None: drifts.PushFront(Drift { Kind = .MissingTable Table = text.Copy(left.Name) })
+            }
+            None: match actual.PopFront() {
+                Some(right): drifts.PushFront(Drift { Kind = .ExtraTable Table = text.Copy(right.Name) })
+                None: {}
+            }
+        }
+    }
+    inSqlOrder($drifts)
+}
+
+fn compareSchemaTables(left SchemaTable, right SchemaTable) i32 {
+    text.Compare(left.Name, right.Name)
+}
+
+fn compareSchemaNames(left SchemaColumn, right SchemaColumn) i32 {
+    text.Compare(left.Name, right.Name)
+}
+
+fn compareSchemaColumns(&drifts collections.List<Drift>, $expected SchemaTable, $actual SchemaTable) void {
+    const SchemaTable { Name as table Columns as before } = expected
+    const SchemaTable { Name as current Columns as after } = actual
+    var left = collections.Sort($before, compareSchemaNames)
+    var right = collections.Sort($after, compareSchemaNames)
+    while !left.IsEmpty() || !right.IsEmpty() {
+        match left.PopFront() {
+            Some(want): match right.PopFront() {
+                Some(got): {
+                    const order = compareSchemaNames(want, got)
+                    if order < 0 {
+                        drifts.PushFront(Drift {
+                            Kind = .MissingColumn Table = text.Copy(table) Column = text.Copy(want.Name)
+                        })
+                        right.PushFront($got)
+                        continue
+                    }
+                    if order > 0 {
+                        drifts.PushFront(Drift {
+                            Kind = .ExtraColumn Table = text.Copy(table) Column = text.Copy(got.Name)
+                        })
+                        left.PushFront($want)
+                        continue
+                    }
+                    if sqlTypeBucket(want.SqlType) != sqlTypeBucket(got.SqlType) {
+                        drifts.PushFront(Drift {
+                            Kind = .ColumnType Table = text.Copy(table) Column = text.Copy(want.Name)
+                            Want = text.Copy(want.SqlType) Got = text.Copy(got.SqlType)
+                        })
+                    }
+                }
+                None: drifts.PushFront(Drift {
+                    Kind = .MissingColumn Table = text.Copy(table) Column = text.Copy(want.Name)
+                })
+            }
+            None: match right.PopFront() {
+                Some(got): drifts.PushFront(Drift {
+                    Kind = .ExtraColumn Table = text.Copy(table) Column = text.Copy(got.Name)
+                })
+                None: {}
+            }
+        }
+    }
+}
+
+fn sqlTypeBucket(declared String) u64 {
+    const source = upperSqlType(declared)
+    var start u64 = 0
+    var end = text.ByteLen(source)
+    while start < end && sqlTypeSpace(byteOrZero(source, start)) {
+        start += 1
+    }
+    if start == end return 0
+    const open = match text.Find(source, "(") { Some(position): position None: end }
+    end = open
+    while end > start && sqlTypeSpace(byteOrZero(source, end - 1)) {
+        end -= 1
+    }
+    const base = text.Slice(source, start, end) else failure { return 1 }
+    if base == "INTEGER" || base == "INT" || base == "INT4" || base == "SMALLINT" ||
+        base == "MEDIUMINT" || base == "TINYINT" || base == "SERIAL" { return 2 }
+    if base == "BIGINT" || base == "INT8" || base == "BIGSERIAL" return 3
+    if base == "REAL" || base == "FLOAT" || base == "FLOAT4" return 4
+    if base == "DOUBLE PRECISION" || base == "DOUBLE" || base == "FLOAT8" ||
+        base == "NUMERIC" || base == "DECIMAL" { return 5 }
+    if base == "BOOLEAN" || base == "BOOL" return 6
+    if base == "BYTEA" || base == "BLOB" return 7
+    if base == "TIMESTAMP" || base == "TIMESTAMPTZ" || base == "DATE" || base == "DATETIME" ||
+        base == "TIME" || base == "TIMESTAMP WITH TIME ZONE" || base == "TIMESTAMP WITHOUT TIME ZONE" ||
+        base == "TIME WITH TIME ZONE" || base == "TIME WITHOUT TIME ZONE" { return 8 }
+    1
+}
+
+fn sqlTypeSpace(byte u64) bool {
+    byte == 32 || (byte >= 9 && byte <= 13)
+}

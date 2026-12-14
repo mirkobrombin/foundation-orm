@@ -1,5 +1,8 @@
 package orm.sqlite
 
+import orm
+import std.collections
+
 test "SQLite introspection preserves defaults, key positions and quoted names" {
     const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
     var provider = opened
@@ -81,4 +84,49 @@ test "SQLite introspection preserves defaults, key positions and quoted names" {
         panic("cannot bind unusual name")
     }
     expect(missing.IsEmpty())
+}
+
+test "SQLite compares a saved model snapshot against live schema" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE model (description varchar(42), id bigint, extra blob)") else failure {
+        panic("cannot create model table")
+    }
+    provider.Schema("CREATE TABLE added (value text)") else failure { panic("cannot create extra table") }
+    const definitions = [
+        orm.ColumnDef { Name = "id" Type = .Integer },
+        orm.ColumnDef { Name = "description" Type = .Text Nullable = true },
+        orm.ColumnDef { Name = "missing" Type = .Text }
+    ]
+    const encoded = orm.EncodeSnapshot("model", definitions) else failure { panic("cannot encode model") }
+    const model = orm.DecodeSnapshot(encoded) else failure { panic("cannot read model snapshot") }
+    const gone = orm.DecodeSnapshot(encoded) else failure { panic("cannot read removed table snapshot") }
+    const removed = orm.DescribeSnapshot(.SQLite, $gone)
+    const orm.SchemaTable { Name Columns } = removed
+    var expected = collections.NewList<orm.SchemaTable>()
+    expected.PushFront(orm.SchemaTable { Name = "removed" Columns = Columns })
+    expected.PushFront(orm.DescribeSnapshot(.SQLite, $model))
+    const observed = provider.DescribeSchema() else failure { panic("cannot describe live schema") }
+    var changes = orm.DetectDrift($expected, $observed)
+    expect(match changes.PopFront() {
+        Some(drift): drift.Message() == "table added exists in the database but not the snapshot"
+        None: false
+    })
+    expect(match changes.PopFront() {
+        Some(drift): drift.Message() == "column model.extra exists in the database but not the snapshot"
+        None: false
+    })
+    expect(match changes.PopFront() {
+        Some(drift): drift.Message() == "column model.id type changed (snapshot INTEGER, database BIGINT)"
+        None: false
+    })
+    expect(match changes.PopFront() {
+        Some(drift): drift.Message() == "column model.missing is missing from the database"
+        None: false
+    })
+    expect(match changes.PopFront() {
+        Some(drift): drift.Message() == "table removed is missing from the database"
+        None: false
+    })
+    expect(changes.IsEmpty())
 }
