@@ -1,5 +1,7 @@
 package orm
 
+import std.collections
+
 enum MappingError {
     MissingColumn(String)
     InvalidColumn(String)
@@ -14,6 +16,39 @@ contract Mapper<T> {
 enum ReadError {
     Store(StoreError)
     Mapping(MappingError)
+}
+
+// Reads matching entities through a provider's basic filter and page support.
+fn QueryEntities<T>(
+    &provider Provider, mapper Mapper<T>, &filter Filter, page Page
+) Result<own collections.List<T>, ReadError> {
+    const rows = provider.Execute(mapper.Table(), &filter, page) else failure { return .Err(.Store(failure)) }
+    decodeEntities<T>(mapper, $rows)
+}
+
+// Decodes the rows of a structured query using a mapper for the selected columns.
+fn SelectEntities<T>(
+    &provider SelectReader, mapper Mapper<T>, $query SelectQuery
+) Result<own collections.List<T>, ReadError> {
+    const rows = provider.Select($query) else failure { return .Err(.Store(failure)) }
+    decodeEntities<T>(mapper, $rows)
+}
+
+fn decodeEntities<T>(
+    mapper Mapper<T>, $source own collections.List<Row>
+) Result<own collections.List<T>, ReadError> {
+    var rows = source
+    var entities = collections.NewList<T>()
+    while !rows.IsEmpty() {
+        match rows.PopFront() {
+            Some(row): {
+                const entity = mapper.Decode($row) else failure { return .Err(.Mapping(failure)) }
+                entities.PushFront($entity)
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($entities))
 }
 
 fn FindEntity<T>(

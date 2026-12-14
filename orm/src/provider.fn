@@ -46,3 +46,9 @@ contract BulkWriter {
     // Deletes rows matching the filter in one statement.
     fn DeleteWhere(&self, table String, $filter own Filter) Result<i64, StoreError>
 }
+
+// Reads projections and other structured SELECT queries.
+contract SelectReader {
+    // Returns rows in the order produced by the query.
+    fn Select(&self, $query SelectQuery) Result<own collections.List<Row>, StoreError>
+}

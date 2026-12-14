@@ -57,6 +57,14 @@ fn main() i32 {
     }
     if !updated return 1
 
+    var filter = orm.All()
+    const queried = orm.QueryEntities<User>(&store, mapper, &filter, orm.Page { Limit = 1 }) else failure {
+        return 1
+    }
+    var users = queried
+    const first = match users.PopFront() { Some(user): user None: { return 1 } }
+    if first.Age != 35 || !users.IsEmpty() return 1
+
     const encoded = orm.EncodeSnapshot(mapper.Table(), columns) else failure { return 1 }
     const snapshot = orm.DecodeSnapshot(encoded) else failure { return 1 }
     const orm.TableMigration { Table Change Indexes } = orm.PlanSnapshot($snapshot, columns)

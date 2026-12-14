@@ -25,6 +25,10 @@ for that model to `Save`. Use `Track` and `SaveAll` to write entries from severa
 models in one transaction. A save skips unchanged entries, writes only changed
 columns and accepts snapshots and generated keys after commit.
 
+Use `QueryEntities` for typed filtered reads. `SelectEntities` decodes
+structured queries with a mapper for the selected columns. On SQLite,
+`Stream` reads rows incrementally through an owned cursor.
+
 Use `PlanTable` or `PlanIndexedTable` to generate operations from model
 definitions. `WriteSnapshot` and `ReadSnapshot` persist the column model for
 `PlanSnapshot`. `ApplyMigration` runs the operations and records their ID in the

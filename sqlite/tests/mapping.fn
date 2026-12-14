@@ -1,0 +1,64 @@
+package orm.sqlite
+
+import orm
+
+struct mappedItem {
+    Id i64
+}
+
+struct itemMapper implements orm.Mapper<mappedItem> {
+    fn Table(self) String {
+        "items"
+    }
+
+    fn Encode(self, $item mappedItem) orm.Row {
+        var row = orm.NewRow()
+        row.Set("id", orm.Value { Kind = .Integer Integer = item.Id })
+        row
+    }
+
+    fn Decode(self, $row orm.Row) Result<mappedItem, orm.MappingError> {
+        var fields = row
+        match fields.Get("id") {
+            Some(value): match value.Kind {
+                Integer: .Ok(mappedItem { Id = value.Integer })
+                _: .Err(.InvalidColumn("id"))
+            }
+            None: .Err(.MissingColumn("id"))
+        }
+    }
+}
+
+test "SQLite decodes selected columns into typed entities in query order" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)") else failure {
+        panic("cannot create items")
+    }
+    provider.Schema("INSERT INTO items VALUES (1, 'one'), (2, 'two')") else failure { panic("cannot seed items") }
+    const mapper = itemMapper {}
+    var sorted = orm.SelectFrom("items")
+    sorted.Select(orm.Selection { Field = orm.ColumnRef { Column = "id" } })
+    sorted.OrderBy(orm.Sort { Field = orm.ColumnRef { Column = "id" } Descending = true })
+    const decoded = orm.SelectEntities<mappedItem>(&provider, mapper, $sorted) else failure {
+        panic("cannot decode projection")
+    }
+    var items = decoded
+    expect(match items.PopFront() { Some(item): item.Id == 2 None: false })
+    expect(match items.PopFront() { Some(item): item.Id == 1 None: false })
+    expect(items.IsEmpty())
+
+    var unrelated = orm.SelectFrom("items")
+    unrelated.Select(orm.Selection { Field = orm.ColumnRef { Column = "label" } })
+    expect(match orm.SelectEntities<mappedItem>(&provider, mapper, $unrelated) {
+        Ok(items): false
+        Err(error): match error {
+            Mapping(failure): match failure { MissingColumn(name): name == "id" _: false }
+            _: false
+        }
+    })
+    expect(match orm.SelectEntities<mappedItem>(&provider, mapper, orm.SelectFrom("missing")) {
+        Ok(items): false
+        Err(error): match error { Store(failure): true _: false }
+    })
+}
