@@ -1,0 +1,42 @@
+package orm
+
+import std.text
+
+// Maps an embedded leaf to its storage column, with the leaf's type and nullability.
+fn EmbeddedColumn(prefix String, leaf ColumnDef) ColumnDef {
+    ColumnDef {
+        Name = text.Copy(prefix) + text.Copy(leaf.Name)
+        Type = leaf.Type
+        Nullable = leaf.Nullable
+        SqlType = text.Copy(leaf.SqlType)
+    }
+}
+
+// Writes an embedded mapper's row into the containing row.
+fn WriteEmbedded(&row Row, prefix String, $embedded Row) void {
+    var pending = TakeCells($embedded)
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(cell): {
+                const Cell { Column Value } = cell
+                row.Set(text.Copy(prefix) + Column, $Value)
+            }
+            None: {}
+        }
+    }
+}
+
+// Reads columns for an embedded mapper, using that mapper's original column names.
+fn ReadEmbedded(&row Row, prefix String, fields [ColumnDef]) Row {
+    var embedded = NewRow()
+    var index usize = 0
+    while index < len(fields) {
+        const name = text.Copy(fields[index].Name)
+        match row.Get(text.Copy(prefix) + text.Copy(name)) {
+            Some(value): embedded.Set($name, $value)
+            None: {}
+        }
+        index += 1
+    }
+    embedded
+}

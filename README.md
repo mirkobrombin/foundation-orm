@@ -31,6 +31,9 @@ Use `QueryEntities` for typed filtered reads. `SelectEntities` decodes
 structured queries with a mapper for the selected columns. On SQLite,
 `Stream` reads rows incrementally through an owned cursor.
 
+For an embedded value stored across columns, declare its prefixed leaves with
+`EmbeddedColumn` and compose its mapper with `WriteEmbedded` and `ReadEmbedded`.
+
 Use `PlanTable` or `PlanIndexedTable` to generate operations from model
 definitions. `WriteSnapshot` and `ReadSnapshot` persist the column model for
 `PlanSnapshot`. `ApplyMigration` runs the operations and records their ID in the

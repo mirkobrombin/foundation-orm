@@ -1,0 +1,60 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+test "SQLite persists independently prefixed parts of the same model" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    const leaves = [
+        orm.ColumnDef { Name = "city" Type = .Text SqlType = "VARCHAR(80)" },
+        orm.ColumnDef { Name = "zip" Type = .Text Nullable = true }
+    ]
+    const columns = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.EmbeddedColumn("home_", leaves[0]),
+        orm.EmbeddedColumn("home_", leaves[1]),
+        orm.EmbeddedColumn("work_", leaves[0]),
+        orm.EmbeddedColumn("work_", leaves[1])
+    ]
+    const empty [0]orm.ColumnDef = []
+    var plan = collections.NewList<orm.TableMigration>()
+    plan.PushFront(orm.PlanTable("contacts", empty, columns))
+    const applied = orm.ApplyMigration(&provider, "001_contacts", $plan) else failure {
+        panic("cannot create contacts")
+    }
+    expect(applied)
+    var row = orm.NewRow()
+    orm.WriteEmbedded(&row, "home_", embeddedAddress("Milan"))
+    orm.WriteEmbedded(&row, "work_", embeddedAddress("Rome"))
+    provider.Insert("contacts", contactKey(), $row) else failure { panic("cannot insert contact") }
+
+    const loaded = orm.FindEntry(&provider, "contacts", contactKey()) else failure { panic("cannot load contact") }
+    const tracked = match loaded { Some(entry): entry None: { panic("missing contact") } }
+    var changes = [$tracked]
+    orm.WriteEmbedded(&changes[0].Entity, "home_", embeddedAddress("Turin"))
+    orm.Save(&provider, "contacts", columns, &changes) else failure { panic("cannot update contact") }
+
+    const found = provider.Find("contacts", contactKey()) else failure { panic("cannot read contact") }
+    var saved = match found { Some(record): record None: { panic("missing contact") } }
+    var home = orm.ReadEmbedded(&saved, "home_", leaves)
+    var work = orm.ReadEmbedded(&saved, "work_", leaves)
+    expect(match home.Get("city") { Some(value): value.Text == "Turin" None: false })
+    expect(match work.Get("city") { Some(value): value.Text == "Rome" None: false })
+    expect(match home.Get("zip") {
+        Some(value): match value.Kind { Null: true _: false }
+        None: false
+    })
+    expect(home.Len() == 2 && work.Len() == 2)
+}
+
+fn embeddedAddress($city String) orm.Row {
+    var row = orm.NewRow()
+    row.Set("city", orm.Value { Kind = .Text Text = city })
+    row.Set("zip", orm.Value { Kind = .Null })
+    row
+}
+
+fn contactKey() orm.Value {
+    orm.Value { Kind = .Integer Integer = 1 }
+}
