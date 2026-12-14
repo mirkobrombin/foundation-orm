@@ -8,6 +8,8 @@ enum DdlError {
     EmptyIndex
     InvalidIdentity
     RebuildRequired
+    InvalidReference
+    UnsupportedDeleteAction
 }
 
 // Renders the statements for an ORM-generated migration plan.
@@ -88,6 +90,7 @@ fn createTable(
 
     var ordered = inSqlOrder($current)
     var definitions = ""
+    var references = ""
     var prefix = "\n  "
     while !ordered.IsEmpty() {
         match ordered.PopFront() {
@@ -95,6 +98,8 @@ fn createTable(
                 if keys > 1 && column.AutoIncrement return .Err(.InvalidIdentity)
                 const sql = columnDdl(dialect, column, keys == 1) else failure { return .Err(failure) }
                 definitions = definitions + text.Copy(prefix) + sql
+                const reference = foreignKeyDdl(dialect, column) else failure { return .Err(failure) }
+                if reference != "" { references = references + ",\n  " + reference }
                 prefix = ",\n  "
             }
             None: {}
@@ -104,7 +109,30 @@ fn createTable(
         definitions = definitions + ",\n  PRIMARY KEY (" + names + ")"
     }
     const guard = match dialect { SQLServer: "" _: "IF NOT EXISTS " }
-    .Ok("CREATE TABLE " + guard + text.Copy(table) + " (" + definitions + "\n)")
+    .Ok("CREATE TABLE " + guard + text.Copy(table) + " (" + definitions + references + "\n)")
+}
+
+fn foreignKeyDdl(dialect SqlDialect, column ColumnDef) Result<String, DdlError> {
+    if column.Reference.Table == "" && column.Reference.Column == "" return .Ok("")
+    const clause = referenceDdl(dialect, column.Reference) else failure { return .Err(failure) }
+    .Ok("FOREIGN KEY (" + SqlIdentifier(dialect, column.Name) + ")" + clause)
+}
+
+fn referenceDdl(dialect SqlDialect, reference ColumnReference) Result<String, DdlError> {
+    if reference.Table == "" || reference.Column == "" return .Err(.InvalidReference)
+    const onDelete = match reference.OnDelete {
+        Default: ""
+        Cascade: " ON DELETE CASCADE"
+        SetNull: " ON DELETE SET NULL"
+        Restrict: match dialect { SQLServer: " ON DELETE NO ACTION" _: " ON DELETE RESTRICT" }
+        NoAction: " ON DELETE NO ACTION"
+        SetDefault: match dialect {
+            MySQL: { return .Err(.UnsupportedDeleteAction) }
+            _: " ON DELETE SET DEFAULT"
+        }
+    }
+    .Ok(" REFERENCES " + SqlIdentifier(dialect, reference.Table) + " (" +
+        SqlIdentifier(dialect, reference.Column) + ")" + onDelete)
 }
 
 fn columnDdl(dialect SqlDialect, column ColumnDef, inlineKey bool) Result<String, DdlError> {
@@ -203,7 +231,15 @@ fn alterTable(dialect SqlDialect, table String, $change MigrationOp) Result<Stri
         AddColumn(column): {
             const keyword = match dialect { SQLServer: " ADD " _: " ADD COLUMN " }
             const definition = columnDdl(dialect, column, true) else failure { return .Err(failure) }
-            .Ok(prefix + keyword + definition)
+            if column.Reference.Table == "" && column.Reference.Column == "" {
+                return .Ok(prefix + keyword + definition)
+            }
+            const clause = referenceDdl(dialect, column.Reference) else failure { return .Err(failure) }
+            const suffix = match dialect {
+                MySQL: ", ADD FOREIGN KEY (" + SqlIdentifier(dialect, column.Name) + ")" + clause
+                _: clause
+            }
+            .Ok(prefix + keyword + definition + suffix)
         }
         DropColumn(name): .Ok(prefix + " DROP COLUMN " + SqlIdentifier(dialect, name))
         AlterColumn(column): {

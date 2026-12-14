@@ -43,6 +43,8 @@ Use `PlanTable` or `PlanIndexedTable` to generate operations from model
 definitions. `WriteSnapshot` and `ReadSnapshot` persist the column model for
 `PlanSnapshot`. `ApplyMigration` runs the operations and records their ID in the
 same transaction supplied by the adapter.
+Set a column's `Reference` to include a foreign key when creating a table or
+adding the column.
 
 On SQLite, use `IntrospectSchema` to read live tables and column definitions.
 `IntrospectIndexes` and `IntrospectForeignKeys` expose the index and foreign-key

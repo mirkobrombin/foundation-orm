@@ -10,6 +10,13 @@ enum ColumnType {
     Bytes
 }
 
+// Points a column at a declared key on another table.
+struct ColumnReference {
+    Table String = ""
+    Column String = ""
+    OnDelete DeleteAction = .Default
+}
+
 struct ColumnDef {
     Name String
     Type ColumnType
@@ -19,6 +26,7 @@ struct ColumnDef {
     Computed bool = false
     Default String = ""
     SqlType String = ""
+    Reference ColumnReference = ColumnReference {}
 
     fn Copy(self) ColumnDef {
         ColumnDef {
@@ -30,6 +38,11 @@ struct ColumnDef {
             Computed = self.Computed
             Default = text.Copy(self.Default)
             SqlType = text.Copy(self.SqlType)
+            Reference = ColumnReference {
+                Table = text.Copy(self.Reference.Table)
+                Column = text.Copy(self.Reference.Column)
+                OnDelete = self.Reference.OnDelete
+            }
         }
     }
 

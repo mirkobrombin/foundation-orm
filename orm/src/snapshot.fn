@@ -23,8 +23,11 @@ fn encodeColumn(definition ColumnDef) json.Value {
     values.Add(.Bool(definition.Nullable))
     values.Add(.Bool(definition.Computed))
     values.Add(.Text(text.Copy(definition.Default)))
-    if definition.SqlType != "" {
+    if definition.Reference.Table != "" || definition.Reference.Column != "" {
         values.Add(.Text(text.Copy(definition.SqlType)))
+        values.Add(encodeReference(definition.Reference))
+    } else {
+        if definition.SqlType != "" { values.Add(.Text(text.Copy(definition.SqlType))) }
     }
     .Array($values)
 }
@@ -35,7 +38,7 @@ fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
         _: { return .Err(.InvalidSchema) }
     }
     var items = encoded
-    if items.Len() != 7 && items.Len() != 8 return .Err(.InvalidSchema)
+    if items.Len() < 7 || items.Len() > 9 return .Err(.InvalidSchema)
     const name = takeText(&items) else failure { return .Err(failure) }
     const kind = match items.PopFront() {
         Some(code): match code {
@@ -54,10 +57,11 @@ fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
     const computed = takeBool(&items) else failure { return .Err(failure) }
     const defaultValue = takeText(&items) else failure { return .Err(failure) }
     var sqlType = ""
-    if items.Len() == 1 {
+    if items.Len() > 0 {
         const declared = takeText(&items) else failure { return .Err(failure) }
         sqlType = declared
     }
+    const reference = readReference(&items) else failure { return .Err(failure) }
     .Ok(ColumnDef {
         Name = name
         Type = kind
@@ -67,7 +71,52 @@ fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
         Computed = computed
         Default = defaultValue
         SqlType = sqlType
+        Reference = reference
     })
+}
+
+fn encodeReference(reference ColumnReference) json.Value {
+    var values = json.NewArray()
+    values.Add(.Text(text.Copy(reference.Table)))
+    values.Add(.Text(text.Copy(reference.Column)))
+    const rule = match reference.OnDelete {
+        Default: "default"
+        Cascade: "cascade"
+        SetNull: "set_null"
+        Restrict: "restrict"
+        NoAction: "no_action"
+        SetDefault: "set_default"
+    }
+    values.Add(.Text($rule))
+    .Array($values)
+}
+
+fn readReference(&items json.Array) Result<ColumnReference, SnapshotError> {
+    const entry = match items.PopFront() {
+        Some(value): value
+        None: { return .Ok(ColumnReference {}) }
+    }
+    var fields = match entry {
+        Array(values): values
+        _: { return .Err(.InvalidSchema) }
+    }
+    if fields.Len() != 3 return .Err(.InvalidSchema)
+    const table = takeText(&fields) else failure { return .Err(failure) }
+    const column = takeText(&fields) else failure { return .Err(failure) }
+    if table == "" || column == "" return .Err(.InvalidSchema)
+    const rule DeleteAction = match fields.PopFront() {
+        Some(value): match value {
+            Text("default"): .Default
+            Text("cascade"): .Cascade
+            Text("set_null"): .SetNull
+            Text("restrict"): .Restrict
+            Text("no_action"): .NoAction
+            Text("set_default"): .SetDefault
+            _: { return .Err(.InvalidSchema) }
+        }
+        None: { return .Err(.InvalidSchema) }
+    }
+    .Ok(ColumnReference { Table = table Column = column OnDelete = rule })
 }
 
 fn takeText(&items json.Array) Result<String, SnapshotError> {

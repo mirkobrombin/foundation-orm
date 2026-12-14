@@ -1,0 +1,57 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+test "SQLite applies and enforces a foreign key loaded from a snapshot" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("PRAGMA foreign_keys = ON") else failure { panic("cannot enable foreign keys") }
+    const parents = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const children = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef {
+        Name = "parent_id" Type = .Integer
+        Reference = orm.ColumnReference { Table = "parents" Column = "id" OnDelete = .Cascade }
+    }
+    ]
+    const empty [0]orm.ColumnDef = []
+    const plan = orm.PlanSnapshotDiff(referenceSnapshot("children", empty), referenceSnapshot("children", children)) else failure {
+        panic("cannot plan saved reference")
+    }
+    var migrations = collections.NewList<orm.TableMigration>()
+    migrations.PushFront($plan)
+    migrations.PushFront(orm.PlanTable("parents", empty, parents))
+    const applied = orm.ApplyMigration(&provider, "001_references", $migrations) else failure {
+        panic("cannot apply foreign key")
+    }
+    expect(applied)
+
+    var rejected = orm.NewRow()
+    rejected.Set("parent_id", orm.Value { Kind = .Integer Integer = 9 })
+    expect(match provider.Insert("children", orm.Value { Kind = .Integer Integer = 10 }, $rejected) {
+        Ok: false
+        Err(error): true
+    })
+    provider.Insert("parents", orm.Value { Kind = .Integer Integer = 9 }, orm.NewRow()) else failure {
+        panic("cannot insert parent")
+    }
+    var accepted = orm.NewRow()
+    accepted.Set("parent_id", orm.Value { Kind = .Integer Integer = 9 })
+    provider.Insert("children", orm.Value { Kind = .Integer Integer = 10 }, $accepted) else failure {
+        panic("cannot insert child")
+    }
+    provider.Delete("parents", orm.Value { Kind = .Integer Integer = 9 }) else failure {
+        panic("cannot delete parent")
+    }
+    expect(match provider.Find("children", orm.Value { Kind = .Integer Integer = 10 }) {
+        Ok(found): match found { None: true Some(row): false }
+        Err(error): false
+    })
+}
+
+fn referenceSnapshot(name String, fields [orm.ColumnDef]) orm.Snapshot {
+    const encoded = orm.EncodeSnapshot(name, fields) else failure { panic("cannot encode table") }
+    const snapshot = orm.DecodeSnapshot(encoded) else failure { panic("cannot decode table") }
+    snapshot
+}
