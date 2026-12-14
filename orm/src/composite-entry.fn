@@ -58,8 +58,9 @@ methods Entry {
         const mutation = match self.state {
             Added: {
                 var filter = key.Filter()
-                if !filter.Matches(&self.Entity) return .Err(.KeyChanged)
-                CompositeWrite.Insert(self.Entity.Copy())
+                var record = self.variantInsertRow()
+                if !filter.Matches(&record) return .Err(.KeyChanged)
+                CompositeWrite.Insert($record)
             }
             Unchanged: {
                 if patch.IsEmpty() return .Ok(.NoEffect)

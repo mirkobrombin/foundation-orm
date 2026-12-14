@@ -24,6 +24,7 @@ struct Entry {
     generatedColumn String = ""
     versionColumn String = ""
     composite Option<CompositeKey> = .None
+    newVariant Option<Discriminator> = .None
 
     // Compares future updates and deletes with the loaded integer version.
     fn GuardVersion(&self, $column String) void {
@@ -71,8 +72,12 @@ struct Entry {
             Added: {
                 if self.generatedColumn != "" {
                     const key = provider.InsertGenerated(
-                        text.Copy(table), text.Copy(self.generatedColumn), self.Entity.Copy()
+                        text.Copy(table), text.Copy(self.generatedColumn), self.variantInsertRow()
                     ) else failure { return .Err(failure) }
+                    match key.Kind {
+                        Null: { return .Err(.MissingKey) }
+                        _: {}
+                    }
                     return .Ok(.GeneratedKey($key))
                 }
                 provider.Insert(text.Copy(table), self.Key.Copy(), self.Entity.Copy()) else failure {
@@ -149,6 +154,7 @@ struct Entry {
     fn accept(&self) void {
         match self.state {
             Added: {
+                self.acceptVariant()
                 self.snapshot = self.Entity.Copy()
                 self.state = .Unchanged
             }

@@ -68,3 +68,57 @@ fn payment($kind String, $label String) orm.Row {
     row.Set("label", orm.Value { Kind = .Text Text = label })
     row
 }
+
+test "SQLite generated variants accept their protected identity only after commit" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE payments (id INTEGER PRIMARY KEY, kind TEXT, label TEXT UNIQUE)") else failure {
+        panic("cannot create payments")
+    }
+    const columns = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "kind" Type = .Text },
+        orm.ColumnDef { Name = "label" Type = .Text }
+    ]
+    const card = orm.Discriminator { Column = "kind" Tag = "card" }
+    const wire = orm.Discriminator { Column = "kind" Tag = "wire" }
+    const first = orm.AddGeneratedVariant("id", card, payment("wire", "same")) else failure {
+        panic("cannot attach card")
+    }
+    const second = orm.AddGeneratedVariant("id", wire, payment("card", "same")) else failure {
+        panic("cannot attach wire")
+    }
+    var entries = [$first, $second]
+    entries[0].Entity.Set("kind", orm.Value { Kind = .Text Text = "wire" })
+    expect(match orm.Save(&provider, "payments", columns, &entries) {
+        Ok: false
+        Err(error): true
+    })
+    expect(match entries[0].Key.Kind { Null: true _: false })
+    expect(match entries[0].Entity.Get("kind") { Some(value): value.Text == "wire" None: false })
+
+    entries[1].Entity.Set("label", orm.Value { Kind = .Text Text = "different" })
+    orm.Save(&provider, "payments", columns, &entries) else failure { panic("cannot retry variant insert") }
+    expect(match entries[0].Key.Kind { Integer: entries[0].Key.Integer > 0 _: false })
+    expect(match entries[0].Entity.Get("kind") { Some(value): value.Text == "card" None: false })
+    const key = entries[0].Key.Copy()
+    expect(match orm.FindVariantEntry(&provider, "payments", key.Copy(), "id", wire) {
+        Ok(entry): match entry { None: true Some(value): false }
+        Err(error): false
+    })
+
+    var replacement = orm.NewRow()
+    replacement.Set("kind", orm.Value { Kind = .Text Text = "wire" })
+    provider.Update("payments", key.Copy(), $replacement) else failure { panic("cannot reclassify row") }
+    entries[0].Entity.Set("label", orm.Value { Kind = .Text Text = "attempted" })
+    expect(match orm.Save(&provider, "payments", columns, &entries) {
+        Ok: false
+        Err(error): match error { MissingKey: true _: false }
+    })
+    const stored = orm.FindVariantEntry(&provider, "payments", key.Copy(), "id", wire) else failure {
+        panic("cannot find reclassified row")
+    }
+    var verified = match stored { Some(entry): entry None: { panic("reclassified row missing") } }
+    expect(verified.Key.Integer == key.Integer)
+    expect(match verified.Entity.Get("label") { Some(value): value.Text == "same" None: false })
+}

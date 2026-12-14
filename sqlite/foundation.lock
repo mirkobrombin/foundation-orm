@@ -2,5 +2,5 @@ format foundation.lock/v1
 root orm.sqlite 0.1.0
 target linux
 native c orm_sqlite - sha256:44027bf65f9d1bf790f3ec648a423f388d3dbc0ce481f2523bf38c291f0a19a1
-package orm 0.1.0 sha256:791fa5dde85bbe9b9925c4ffbddd8791d45f3d1213d859192f6b2eed3c26bf65 path ../orm
+package orm 0.1.0 sha256:09a39e8dec55ffd4c2786e111c76291c38cea661de8ad380caaf5ae792e4b1bd path ../orm
 edge orm.sqlite orm

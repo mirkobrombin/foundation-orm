@@ -1,8 +1,8 @@
 format foundation.lock/v1
 root ormcli 0.1.0
 target linux
-package orm 0.1.0 sha256:791fa5dde85bbe9b9925c4ffbddd8791d45f3d1213d859192f6b2eed3c26bf65 path ../orm
-package orm.sqlite 0.1.0 sha256:4e5a9265e78d9efb74f5155e44a19da946b4391ffb599b9cc5c1f6850fa8a317 path ../sqlite
+package orm 0.1.0 sha256:09a39e8dec55ffd4c2786e111c76291c38cea661de8ad380caaf5ae792e4b1bd path ../orm
+package orm.sqlite 0.1.0 sha256:383d555d931d2fdf2d79afbcc7e54d4ca446420c94ac72ef97da0bca70d95333 path ../sqlite
 edge orm.sqlite orm
 edge ormcli orm
 edge ormcli orm.sqlite

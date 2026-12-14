@@ -21,28 +21,91 @@ struct Discriminator {
 fn AddVariant(
     $key Value, keyColumn String, variant Discriminator, $entity Row
 ) Result<Entry, StoreError> {
-    const identity = variantKey($key, keyColumn, variant) else failure { return .Err(failure) }
-    .Ok(AddComposite($identity, $entity))
+    const identity = variantKey(key.Copy(), keyColumn, variant) else failure { return .Err(failure) }
+    var entry = AddComposite($identity, $entity)
+    entry.Key = key
+    entry.newVariant = .Some(copyDiscriminator(variant))
+    .Ok($entry)
+}
+
+// Adds a variant whose primary key is assigned by the provider.
+fn AddGeneratedVariant(
+    $keyColumn String, variant Discriminator, $entity Row
+) Result<Entry, StoreError> {
+    if !validVariantKey(keyColumn, variant) return .Err(.InvalidStatement)
+    var record = entity
+    record.Set(text.Copy(variant.Column), variantValue(variant))
+    var entry = AddGenerated($keyColumn, $record)
+    entry.newVariant = .Some(copyDiscriminator(variant))
+    .Ok($entry)
 }
 
 // Tracks a row only when both the key and discriminator match.
 fn FindVariantEntry(
     &provider Provider, table String, $key Value, keyColumn String, variant Discriminator
 ) Result<Option<Entry>, StoreError> {
-    const identity = variantKey($key, keyColumn, variant) else failure { return .Err(failure) }
-    FindCompositeEntry(&provider, table, $identity)
+    const identity = variantKey(key.Copy(), keyColumn, variant) else failure { return .Err(failure) }
+    const tracked = FindCompositeEntry(&provider, table, $identity) else failure { return .Err(failure) }
+    match tracked {
+        Some(found): {
+            var entry = found
+            entry.Key = key
+            .Ok(.Some($entry))
+        }
+        None: .Ok(.None)
+    }
+}
+
+fn validVariantKey(column String, variant Discriminator) bool {
+    column != "" && variant.Column != "" && column != variant.Column
 }
 
 fn variantKey($key Value, keyColumn String, variant Discriminator) Result<CompositeKey, StoreError> {
-    if keyColumn == "" || variant.Column == "" || keyColumn == variant.Column {
-        return .Err(.InvalidStatement)
-    }
+    if !validVariantKey(keyColumn, variant) return .Err(.InvalidStatement)
     match key.Kind {
         Null: { return .Err(.MissingKey) }
         _: {}
     }
+    .Ok(makeVariantKey($key, keyColumn, variant))
+}
+
+fn makeVariantKey($key Value, keyColumn String, variant Discriminator) CompositeKey {
     var parts = NewRow()
     parts.Set(text.Copy(keyColumn), $key)
-    parts.Set(text.Copy(variant.Column), Value { Kind = .Text Text = text.Copy(variant.Tag) })
-    .Ok(CompositeKey { parts = parts })
+    parts.Set(text.Copy(variant.Column), variantValue(variant))
+    CompositeKey { parts = parts }
+}
+
+fn variantValue(variant Discriminator) Value {
+    Value { Kind = .Text Text = text.Copy(variant.Tag) }
+}
+
+fn copyDiscriminator(variant Discriminator) Discriminator {
+    Discriminator { Column = text.Copy(variant.Column) Tag = text.Copy(variant.Tag) }
+}
+
+methods Entry {
+    fn variantInsertRow(&self) Row {
+        var record = self.Entity.Copy()
+        match replace self.newVariant with .None {
+            Some(variant): {
+                record.Set(text.Copy(variant.Column), variantValue(variant))
+                self.newVariant = .Some($variant)
+            }
+            None: {}
+        }
+        record
+    }
+
+    fn acceptVariant(&self) void {
+        match replace self.newVariant with .None {
+            Some(variant): {
+                self.Entity.Set(text.Copy(variant.Column), variantValue(variant))
+                if self.generatedColumn != "" {
+                    self.composite = .Some(makeVariantKey(self.Key.Copy(), self.generatedColumn, variant))
+                }
+            }
+            None: {}
+        }
+    }
 }
