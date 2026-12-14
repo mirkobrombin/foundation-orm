@@ -1,0 +1,97 @@
+package orm.odbc
+
+import orm
+import std.collections
+import std.text
+
+methods Provider {
+    fn BeginMigration(&self) Result<void, orm.MigrationError> {
+        match self.dialect {
+            MySQL: {}
+            _: { return .Err(.BeginFailed) }
+        }
+        if self.migrationLocked || self.connection.transaction return .Err(.BeginFailed)
+        const got = self.migrationLock("SELECT GET_LOCK(?, 30) AS acquired") else { return .Err(.BeginFailed) }
+        if !got return .Err(.BeginFailed)
+        self.migrationLocked = true
+        const sql = "CREATE TABLE IF NOT EXISTS `_wormhole_migrations_history` (" +
+            "`migration_id` VARCHAR(255) PRIMARY KEY, `applied_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        self.Schema(sql) else failure {
+            self.releaseMigrationLock()
+            return .Err(.HistoryFailed)
+        }
+        .Ok
+    }
+
+    fn HasMigration(&self, id String) Result<bool, orm.MigrationError> {
+        if !self.migrationLocked return .Err(.HistoryFailed)
+        const found = self.findWhere("_wormhole_migrations_history", orm.Where(orm.Condition {
+            Column = "migration_id" Operator = .Equal Value = orm.Value { Kind = .Text Text = text.Copy(id) }
+        })) else { return .Err(.HistoryFailed) }
+        .Ok(match found { Some(row): true None: false })
+    }
+
+    fn ApplyTable(&self, $migration orm.TableMigration) Result<void, orm.MigrationError> {
+        if !self.migrationLocked return .Err(.ApplyFailed)
+        const compiled = orm.CompileMigration(self.dialect, $migration) else { return .Err(.ApplyFailed) }
+        var pending = compiled
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(statement): {
+                    self.Schema(statement) else { return .Err(.ApplyFailed) }
+                }
+                None: {}
+            }
+        }
+        .Ok
+    }
+
+    fn RecordMigration(&self, id String) Result<void, orm.MigrationError> {
+        if !self.migrationLocked return .Err(.HistoryFailed)
+        var row = orm.NewRow()
+        row.Set("migration_id", orm.Value { Kind = .Text Text = text.Copy(id) })
+        self.insertRow("_wormhole_migrations_history", $row) else { return .Err(.HistoryFailed) }
+        .Ok
+    }
+
+    fn CommitMigration(&self) Result<void, orm.MigrationError> {
+        if !self.migrationLocked return .Err(.CommitFailed)
+        self.releaseMigrationLock()
+        .Ok
+    }
+
+    fn RollbackMigration(&self) void {
+        if self.migrationLocked {
+            self.releaseMigrationLock()
+        }
+    }
+
+    fn migrationLock(&self, $sql String) Result<bool, orm.StoreError> {
+        var parameters = collections.NewList<orm.Value>()
+        parameters.PushFront(orm.Value { Kind = .Text Text = "wormhole_migrations" })
+        const result = self.read(orm.SqlFragment { Text = sql Parameters = parameters }) else failure {
+            return .Err(failure)
+        }
+        var rows = result
+        const row = match rows.PopFront() {
+            Some(found): found
+            None: { return .Ok(false) }
+        }
+        var fields = row
+        .Ok(match fields.Get("acquired") {
+            Some(value): match value.Kind { Integer: value.Integer == 1 _: false }
+            None: false
+        })
+    }
+
+    fn releaseMigrationLock(&self) void {
+        self.migrationLocked = false
+        const released = self.migrationLock("SELECT RELEASE_LOCK(?) AS acquired") else {
+            self.connection.usable = false
+            return
+        }
+        if !released {
+            self.connection.usable = false
+        }
+    }
+}

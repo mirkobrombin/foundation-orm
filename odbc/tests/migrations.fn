@@ -1,0 +1,55 @@
+package orm.odbc
+
+import orm
+import std.collections
+import std.env
+
+test "MySQL migration history guards replay while failed DDL keeps earlier changes" {
+    const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
+    var provider = opened
+    const noColumns [0]orm.ColumnDef = []
+    const before = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const after = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "label" Type = .Text Nullable = true }
+    ]
+    var broken = collections.NewList<orm.TableMigration>()
+    broken.PushFront(orm.PlanTable("missing_migration_fixture", before, after))
+    broken.PushFront(orm.PlanTable("mysql_migration_fixture", noColumns, before))
+    expect(match orm.ApplyMigration(&provider, "mysql_fixture_001", $broken) {
+        Ok(applied): false
+        Err(error): match error { ApplyFailed: true _: false }
+    })
+    expect(match provider.Find("mysql_migration_fixture", orm.Value { Kind = .Integer Integer = 1 }) {
+        Ok(row): match row { None: true Some(value): false }
+        Err(error): false
+    })
+
+    var corrected = collections.NewList<orm.TableMigration>()
+    corrected.PushFront(orm.PlanTable("mysql_migration_fixture", before, after))
+    expect(match orm.ApplyMigration(&provider, "mysql_fixture_001", $corrected) {
+        Ok(applied): applied
+        Err(error): false
+    })
+    var row = orm.NewRow()
+    row.Set("label", orm.Value { Kind = .Text Text = "seed" })
+    provider.Insert("mysql_migration_fixture", orm.Value { Kind = .Integer Integer = 1 }, $row) else {
+        panic("cannot insert migrated row")
+    }
+
+    var replay = collections.NewList<orm.TableMigration>()
+    replay.PushFront(orm.PlanTable("mysql_migration_fixture", after, noColumns))
+    expect(match orm.ApplyMigration(&provider, "mysql_fixture_001", $replay) {
+        Ok(applied): !applied
+        Err(error): false
+    })
+    expect(match provider.Find("mysql_migration_fixture", orm.Value { Kind = .Integer Integer = 1 }) {
+        Ok(row): match row { Some(found): true None: false }
+        Err(error): false
+    })
+}

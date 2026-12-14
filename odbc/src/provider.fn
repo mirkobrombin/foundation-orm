@@ -4,10 +4,11 @@ import orm
 import std.collections
 import std.text
 
-struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter {
+struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter, orm.MigrationStore {
     connection own Connection
     dialect orm.SqlDialect
     keys orm.Row
+    migrationLocked bool = false
 
     fn PrimaryKey(&self, $table String, $column String) void {
         self.keys.Set($table, orm.Value { Kind = .Text Text = column })
