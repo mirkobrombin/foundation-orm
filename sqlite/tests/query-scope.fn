@@ -1,0 +1,44 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite scoped queries can ignore a global filter without losing the discriminator" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE documents (id INTEGER PRIMARY KEY, tenant INTEGER, kind TEXT)") else {
+        panic("cannot create document scope fixture")
+    }
+    provider.Schema("INSERT INTO documents VALUES (1, 7, 'invoice'), (2, 8, 'invoice'), (3, 7, 'note')") else {
+        panic("cannot seed document scope fixture")
+    }
+    var scope = orm.QueryScope {
+        Global = .Some(scopeCondition("tenant", 7))
+        Variant = .Some(orm.Discriminator { Column = "kind" Tag = "invoice" })
+    }
+    var visible = orm.SelectFrom("documents")
+    visible.Where(orm.Or(scopeCondition("id", 1), orm.Or(scopeCondition("id", 2), scopeCondition("id", 3))))
+    visible.Scope(&scope)
+    const restricted = provider.Select($visible) else { panic("cannot read scoped documents") }
+    expect(restricted.Len() == 1)
+
+    scope.IgnoreGlobal = true
+    var withoutTenant = orm.SelectFrom("documents")
+    withoutTenant.Scope(&scope)
+    const invoices = provider.Select($withoutTenant) else { panic("cannot read all invoice variants") }
+    expect(invoices.Len() == 2)
+
+    const deleted = provider.DeleteWhere("documents", scope.Apply(orm.All())) else {
+        panic("cannot delete scoped documents")
+    }
+    expect(deleted == 2)
+    expect(match provider.Find("documents", orm.Value { Kind = .Integer Integer = 3 }) {
+        Ok(row): match row { Some(value): true None: false }
+        Err(error): false
+    })
+}
+
+fn scopeCondition($name String, value i64) own orm.Filter {
+    orm.Where(orm.Condition {
+        Column = name Operator = .Equal Value = orm.Value { Kind = .Integer Integer = value }
+    })
+}

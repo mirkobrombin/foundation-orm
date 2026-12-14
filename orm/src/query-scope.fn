@@ -1,0 +1,41 @@
+package orm
+
+struct QueryScope {
+    Global Option<own Filter> = .None
+    Variant Option<Discriminator> = .None
+    IgnoreGlobal bool = false
+
+    // Applies model filters to a predicate shared by queries, related reads and writes.
+    fn Apply(&self, $filter own Filter) own Filter {
+        var scoped = filter
+        if !self.IgnoreGlobal {
+            match replace self.Global with .None {
+                Some(global): {
+                    var model = global
+                    scoped = And($scoped, model.Copy())
+                    self.Global = .Some($model)
+                }
+                None: {}
+            }
+        }
+        match replace self.Variant with .None {
+            Some(variant): {
+                scoped = variant.Restrict($scoped)
+                self.Variant = .Some($variant)
+            }
+            None: {}
+        }
+        scoped
+    }
+}
+
+methods SelectQuery {
+    // Constrains the current WHERE clause using this model's query rules.
+    fn Scope(&self, &scope QueryScope) void {
+        const previous = match replace self.where with .None {
+            Some(filter): filter
+            None: All()
+        }
+        self.where = .Some(scope.Apply($previous))
+    }
+}
