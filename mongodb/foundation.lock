@@ -2,5 +2,5 @@ format foundation.lock/v1
 root orm.mongodb 0.1.0
 target linux
 native c orm_mongodb - sha256:ba85420a0cc828ed95f1988073ab290970907f3750d4c96fe1a4bd1c066fb000
-package orm 0.1.0 sha256:b41ba1be12c108a869a6224ee38855dc23b25509b78143315cb70ca0730fd179 path ../orm
+package orm 0.1.0 sha256:2f7fec076bc87dcf29d3369cadaef54b2a1b7af161985f49453aa9d494f0a911 path ../orm
 edge orm.mongodb orm

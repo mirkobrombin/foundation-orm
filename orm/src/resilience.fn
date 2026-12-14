@@ -1,0 +1,128 @@
+package orm
+
+import std.collections
+import std.time
+
+enum ExecutionError<E> {
+    CircuitOpen
+    Cancelled
+    Operation(E)
+}
+
+struct ExecutionPolicy {
+    ReadAttempts u32 = 1
+    WriteAttempts u32 = 1
+    Pause fn(u32) bool = continueRetry
+    FailureThreshold u32 = 0
+    CooldownNanoseconds u64 = 0
+    Clock fn() u64 = monotonicNanoseconds
+    failures u32 = 0
+    openedAt Option<u64> = .None
+
+    fn allow(&self) bool {
+        const opened = replace self.openedAt with .None
+        match opened {
+            None: true
+            Some(start): {
+                const now = self.now()
+                if now >= start && now - start >= self.CooldownNanoseconds return true
+                self.openedAt = .Some(start)
+                false
+            }
+        }
+    }
+
+    fn failed(&self) void {
+        if self.FailureThreshold == 0 return
+        if self.failures < self.FailureThreshold { self.failures += 1 }
+        if self.failures >= self.FailureThreshold {
+            const now = self.now()
+            self.openedAt = .Some(now)
+        }
+    }
+
+    fn succeeded(&self) void {
+        self.failures = 0
+        self.openedAt = .None
+    }
+
+    fn now(&self) u64 {
+        const clock = replace self.Clock with monotonicNanoseconds
+        const now = clock()
+        self.Clock = $clock
+        now
+    }
+
+    fn pauseBeforeRetry(&self, attempt u32) bool {
+        const pause = replace self.Pause with continueRetry
+        const allowed = pause(attempt)
+        self.Pause = $pause
+        allowed
+    }
+}
+
+fn continueRetry(attempt u32) bool {
+    discard attempt
+    true
+}
+
+fn monotonicNanoseconds() u64 {
+    time.MonotonicNow().Nanoseconds()
+}
+
+fn runResilient<T, E>(
+    &policy ExecutionPolicy, attempts u32, retryWhen fn(E) bool, operation fn() Result<T, E>
+) Result<T, ExecutionError<E>> {
+    var attempt u32 = 1
+    while true {
+        if !policy.allow() return .Err(.CircuitOpen)
+        const result = operation()
+        match result {
+            Ok(value): {
+                policy.succeeded()
+                return .Ok($value)
+            }
+            Err(error): {
+                policy.failed()
+                if attempt >= attempts || !retryWhen(error) return .Err(.Operation($error))
+                if !policy.pauseBeforeRetry(attempt) return .Err(.Cancelled)
+                attempt += 1
+            }
+        }
+    }
+    .Err(.Cancelled)
+}
+
+fn FindWithPolicy<T>(
+    &policy ExecutionPolicy, &provider Provider, &mapper Mapper<T>, $key Value, retryWhen fn(ReadError) bool
+) Result<Option<T>, ExecutionError<ReadError>> {
+    const retry = policy.ReadAttempts
+    runResilient<Option<T>, ReadError>(&policy, retry, retryWhen,
+        fn() Result<Option<T>, ReadError> capture(&provider, &mapper, key) {
+            FindEntity<T>(&provider, mapper, key.Copy())
+        })
+}
+
+fn QueryWithPolicy<T>(
+    &policy ExecutionPolicy, &provider Provider, &mapper Mapper<T>, &filter Filter, page Page,
+    retryWhen fn(ReadError) bool
+) Result<own collections.List<T>, ExecutionError<ReadError>> {
+    const retry = policy.ReadAttempts
+    const bounds = Page { Limit = page.Limit Offset = page.Offset }
+    runResilient<own collections.List<T>, ReadError>(&policy, retry, retryWhen,
+        fn() Result<own collections.List<T>, ReadError> capture(&provider, &mapper, &filter, bounds) {
+            QueryEntities<T>(&provider, mapper, &filter, bounds)
+        })
+}
+
+fn SaveAllWithPolicy(
+    &policy ExecutionPolicy, &provider Provider, &items [WorkItem], retryWhen fn(StoreError) bool
+) Result<void, ExecutionError<StoreError>> {
+    const retry = policy.WriteAttempts
+    const saved = runResilient<bool, StoreError>(&policy, retry, retryWhen,
+        fn() Result<bool, StoreError> capture(&provider, &items) {
+            SaveAll(&provider, &items) else failure { return .Err(failure) }
+            .Ok(true)
+        }) else failure { return .Err($failure) }
+    .Ok
+}

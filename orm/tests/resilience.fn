@@ -1,0 +1,80 @@
+package orm
+
+test "read retries use their own attempt budget and can be interrupted" {
+    var policy = ExecutionPolicy { ReadAttempts = 3 }
+    var calls u32 = 0
+    const retry = policy.ReadAttempts
+    const result = runResilient<i64, StoreError>(&policy, retry, retryStoreFailure,
+        fn() Result<i64, StoreError> capture(&calls) {
+            calls += 1
+            if calls < 3 return .Err(.Native(1))
+            .Ok(42)
+        }) else { panic("retried read did not succeed") }
+    expect(result == 42 && calls == 3)
+    policy.Pause = stopRetry
+    expect(match runResilient<i64, StoreError>(&policy, retry, retryStoreFailure, failingRead) {
+        Ok(value): false
+        Err(error): match error { Cancelled: true _: false }
+    })
+}
+
+test "circuit breaker rejects calls until the monotonic cooldown and resets after recovery" {
+    var policy = ExecutionPolicy { FailureThreshold = 2 CooldownNanoseconds = 10 Clock = initialTick }
+    expect(match runResilient<i64, StoreError>(&policy, 1, retryStoreFailure, failingRead) {
+        Ok(value): false
+        Err(error): match error { Operation(failure): true _: false }
+    })
+    expect(match runResilient<i64, StoreError>(&policy, 1, retryStoreFailure, failingRead) {
+        Ok(value): false
+        Err(error): match error { Operation(failure): true _: false }
+    })
+    expect(match runResilient<i64, StoreError>(&policy, 1, retryStoreFailure, successfulRead) {
+        Ok(value): false
+        Err(error): match error { CircuitOpen: true _: false }
+    })
+    policy.Clock = recoveredTick
+    const recovered = runResilient<i64, StoreError>(&policy, 1, retryStoreFailure, successfulRead) else {
+        panic("circuit did not recover")
+    }
+    expect(recovered == 1 && policy.failures == 0)
+}
+
+test "resilient Unit of Work never inserts a generated key when every retry rolls back" {
+    var store = NewMemory()
+    const columns = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    store.Insert("groups", Value { Kind = .Integer Integer = 8 }, NewRow()) else { panic("cannot seed existing row") }
+    var work = [
+        Track("users", columns, AddGenerated("id", NewRow())),
+        Track("groups", columns, Add(Value { Kind = .Integer Integer = 8 }, NewRow()))
+    ]
+    var policy = ExecutionPolicy { ReadAttempts = 1 WriteAttempts = 2 }
+    expect(match SaveAllWithPolicy(&policy, &store, &work, retryStoreFailure) {
+        Ok: false
+        Err(error): match error { Operation(failure): match failure { DuplicateKey: true _: false } _: false }
+    })
+    expect(match work[0].Entry.Key.Kind { Null: true _: false })
+    const row = store.Find("users", Value { Kind = .Integer Integer = 1 }) else { panic("cannot check rollback") }
+    expect(match row { None: true Some(value): false })
+}
+
+fn retryStoreFailure(error StoreError) bool {
+    discard error
+    true
+}
+
+fn stopRetry(attempt u32) bool {
+    discard attempt
+    false
+}
+
+fn failingRead() Result<i64, StoreError> {
+    .Err(.Native(1))
+}
+
+fn successfulRead() Result<i64, StoreError> {
+    .Ok(1)
+}
+
+fn initialTick() u64 { 100 }
+
+fn recoveredTick() u64 { 110 }
