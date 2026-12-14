@@ -1,0 +1,186 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.format
+import std.json
+import std.text
+
+struct splitParts {
+    Remaining String
+    Delimiter String
+    Done bool = false
+
+    fn Next(&self) Result<Option<String>, orm.StoreError> {
+        if self.Done return .Ok(.None)
+        const size = text.ByteLen(self.Remaining)
+        if self.Delimiter == "" {
+            if size == 0 return .Ok(.None)
+            const first = text.ByteAt(self.Remaining, 0) else { return .Err(.UnsupportedValue) }
+            const width = documentRuneWidth(first)
+            const part = text.Slice(self.Remaining, 0, width) else { return .Err(.UnsupportedValue) }
+            const tail = text.Slice(self.Remaining, width, size) else { return .Err(.UnsupportedValue) }
+            self.Remaining = $tail
+            return .Ok(.Some($part))
+        }
+        match text.Find(self.Remaining, self.Delimiter) {
+            Some(end): {
+                const part = text.Slice(self.Remaining, 0, end) else { return .Err(.UnsupportedValue) }
+                const tail = text.Slice(self.Remaining, end + text.ByteLen(self.Delimiter), size) else {
+                    return .Err(.UnsupportedValue)
+                }
+                self.Remaining = $tail
+                .Ok(.Some($part))
+            }
+            None: {
+                self.Done = true
+                .Ok(.Some(replace self.Remaining with ""))
+            }
+        }
+    }
+}
+
+fn documentRuneWidth(first u64) u64 {
+    if first < 128 return 1
+    if first < 224 return 2
+    if first < 240 return 3
+    4
+}
+
+fn splitDocumentFields(
+    $source String, delimiter String, &targets collections.List<String>
+) Result<own json.Object, orm.StoreError> {
+    var tokens = splitParts { Remaining = source Delimiter = text.Copy(delimiter) }
+    var fields = json.NewObject()
+    var used = collections.NewList<String>()
+    while !targets.IsEmpty() {
+        const token = tokens.Next() else failure { return .Err(failure) }
+        const part = match token { Some(value): value None: { break } }
+        match targets.PopFront() {
+            Some(field): {
+                discard fields.Take(field)
+                setField(&fields, field, .Text($part)) else failure { return .Err(failure) }
+                used.PushFront($field)
+            }
+            None: {}
+        }
+    }
+    while !used.IsEmpty() {
+        match used.PopFront() {
+            Some(field): targets.PushFront($field)
+            None: {}
+        }
+    }
+    .Ok($fields)
+}
+
+fn documentFieldText(&fields json.Object, name String) Result<String, orm.StoreError> {
+    const raw = match fields.Take(name) {
+        Some(value): value
+        None: { return .Ok("<nil>") }
+    }
+    const encoded = renderDocument($raw) else failure { return .Err(failure) }
+    const restored = json.Parse(encoded) else { return .Err(.UnsupportedValue) }
+    setField(&fields, name, $restored) else failure { return .Err(failure) }
+    const copied = json.Parse(encoded) else { return .Err(.UnsupportedValue) }
+    const value = decodeBsonValue($copied) else failure { return .Err(failure) }
+    match value.Kind {
+        Null: .Ok("<nil>")
+        Text: .Ok(text.Copy(value.Text))
+        Boolean: .Ok(if value.Boolean { "true" } else { "false" })
+        Integer: .Ok(format.I64(value.Integer))
+        Float: .Ok(format.F64(value.Float))
+        Binary: .Ok(text.Copy(value.Text))
+    }
+}
+
+struct documentTransform {
+    Collection String
+    Field String
+    Fields own collections.List<String>
+    Delimiter String
+    Merge bool
+
+    fn filter(self) Result<String, orm.StoreError> {
+        if self.Merge return .Ok("{}")
+        const exists = mongoObject("$exists", .Bool(true)) else failure { return .Err(failure) }
+        const condition = mongoObject(self.Field, $exists) else failure { return .Err(failure) }
+        renderDocument($condition)
+    }
+
+    fn patch(&self, &document json.Object) Result<String, orm.StoreError> {
+        const delimiter = text.Copy(self.Delimiter)
+        const values = if self.Merge {
+            const output = mergeDocumentFields(&document, &self.Fields, delimiter) else failure { return .Err(failure) }
+            const result = mongoObject(self.Field, .Text($output)) else failure { return .Err(failure) }
+            result
+        } else {
+            const source = documentFieldText(&document, self.Field) else failure { return .Err(failure) }
+            const result = splitDocumentFields($source, delimiter, &self.Fields) else failure { return .Err(failure) }
+            json.Value.Object($result)
+        }
+        const patch = mongoObject("$set", $values) else failure { return .Err(failure) }
+        renderDocument($patch)
+    }
+}
+
+methods Provider {
+    fn transformDocuments(&self, $step documentTransform) Result<void, orm.StoreError> {
+        var transform = step
+        const filter = transform.filter() else failure { return .Err(failure) }
+        const opened = self.client.collection(self.database, transform.Collection) else failure {
+            return .Err(storeError(failure))
+        }
+        // SAFETY: migration steps use the driver's default session and close the cursor before the collection.
+        unsafe {
+            const active = opened.query(filter, "{}", null<*void>()) else failure { return .Err(storeError(failure)) }
+            while true {
+                const next = active.next() else failure { return .Err(storeError(failure)) }
+                const data = match next { Some(value): value None: { break } }
+                const item = match data {
+                    Object(fields): fields
+                    _: { return .Err(.UnsupportedValue) }
+                }
+                var document = item
+                const patch = transform.patch(&document) else failure { return .Err(failure) }
+                const identity = match document.Take("_id") {
+                    Some(value): value
+                    None: { return .Err(.MissingKey) }
+                }
+                const equals = mongoObject("$eq", $identity) else failure { return .Err(failure) }
+                const selector = mongoObject("_id", $equals) else failure { return .Err(failure) }
+                const source = renderDocument($selector) else failure { return .Err(failure) }
+                self.client.update(self.database, transform.Collection, source, patch, null<*void>()) else failure {
+                    return .Err(storeError(failure))
+                }
+            }
+        }
+        .Ok
+    }
+}
+
+fn mergeDocumentFields(
+    &source json.Object, &names collections.List<String>, delimiter String
+) Result<String, orm.StoreError> {
+    var pending = collections.NewList<String>()
+    var output = ""
+    var separator = ""
+    while !names.IsEmpty() {
+        match names.PopFront() {
+            Some(field): {
+                const part = documentFieldText(&source, field) else failure { return .Err(failure) }
+                output = output + text.Copy(separator) + part
+                separator = text.Copy(delimiter)
+                pending.PushFront($field)
+            }
+            None: {}
+        }
+    }
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(field): names.PushFront($field)
+            None: {}
+        }
+    }
+    .Ok($output)
+}

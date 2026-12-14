@@ -1,0 +1,43 @@
+package orm.mongodb
+
+import orm
+import std.collections
+
+test "MongoDB splits by Unicode characters and merges fields in the script order" {
+    var provider = fixtureProvider()
+    provider.client.Insert("orm", "transform_docs", "{\"_id\":1,\"name\":\"éβ\",\"active\":false}") else {
+        panic("cannot seed MongoDB transform")
+    }
+    provider.client.Insert("orm", "transform_docs", "{\"_id\":2,\"active\":true}") else {
+        panic("cannot seed missing-field fixture")
+    }
+    var targets = collections.NewList<String>()
+    targets.PushFront("second")
+    targets.PushFront("first")
+    provider.transformDocuments(documentTransform {
+        Collection = "transform_docs" Field = "name" Fields = targets Delimiter = "" Merge = false
+    }) else { panic("cannot split document") }
+
+    var sources = collections.NewList<String>()
+    sources.PushFront("first")
+    sources.PushFront("active")
+    sources.PushFront("second")
+    sources.PushFront("first")
+    provider.transformDocuments(documentTransform {
+        Collection = "transform_docs" Field = "combined" Fields = sources Delimiter = "|" Merge = true
+    }) else { panic("cannot merge document fields") }
+    assertTransformedText(&provider, 1, "é|β|false|é")
+    assertTransformedText(&provider, 2, "<nil>|<nil>|true|<nil>")
+}
+
+fn assertTransformedText(&provider Provider, id i64, $expected String) void {
+    const row = provider.Find("transform_docs", orm.Value { Kind = .Integer Integer = id }) else {
+        panic("cannot find transformed document")
+    }
+    const result = match row {
+        Some(value): value
+        None: { panic("transformed document missing") }
+    }
+    var fields = result
+    checkMongoValue(&fields, "combined", orm.Value { Kind = .Text Text = expected })
+}

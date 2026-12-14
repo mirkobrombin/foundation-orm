@@ -53,15 +53,8 @@ struct Client {
         visit fn($json.Value) Result<bool, Error>
     ) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
-        const predicate = parseDocument(filter) else failure { return .Err(failure) }
-        const settings = sessionOptions(options, session) else failure { return .Err(failure) }
-        // SAFETY: the client, collection, and BSON query owners stay live until the cursor is released.
-        unsafe {
-            const handle = findDocuments(collection.handle, predicate.handle, settings.handle, null<*const void>())
-            if isNull(handle) return .Err(.Allocation)
-            const documents = own cursor { handle = handle }
-            return documents.visit(visit)
-        }
+        const documents = collection.query(filter, options, session) else failure { return .Err(failure) }
+        documents.visit(visit)
     }
 
     fn update(&self, database String, table String, filter String, patch String, session *void) Result<void, Error> {
@@ -150,6 +143,17 @@ struct collection {
         // SAFETY: the client remains live throughout the collection's scoped ownership.
         unsafe { closeCollection(self.handle) }
     }
+
+    fn query(self, filter String, options String, session *void) Result<own cursor, Error> {
+        const predicate = parseDocument(filter) else failure { return .Err(failure) }
+        const settings = sessionOptions(options, session) else failure { return .Err(failure) }
+        // SAFETY: the driver copies filter and settings and the caller keeps the collection alive.
+        unsafe {
+            const handle = findDocuments(self.handle, predicate.handle, settings.handle, null<*const void>())
+            if isNull(handle) return .Err(.Allocation)
+            return .Ok(own cursor { handle = handle })
+        }
+    }
 }
 
 struct bsonDocument {
@@ -170,17 +174,30 @@ struct cursor {
     }
 
     fn visit(self, visit fn($json.Value) Result<bool, Error>) Result<void, Error> {
+        while true {
+            const data = self.next() else failure { return .Err(failure) }
+            match data {
+                Some(document): {
+                    const advanced = visit($document) else failure { return .Err(failure) }
+                    if !advanced return .Ok
+                }
+                None: { return .Ok }
+            }
+        }
+        .Ok
+    }
+
+    fn next(self) Result<Option<json.Value>, Error> {
         // SAFETY: each output document is copied before advancing the cursor.
         unsafe {
             var item = null<*const void>()
-            while nextDocument(self.handle, addressOf(item)) {
+            if nextDocument(self.handle, addressOf(item)) {
                 const data = readDocument(item) else failure { return .Err(failure) }
-                const next = visit($data) else failure { return .Err(failure) }
-                if !next return .Ok
+                return .Ok(.Some($data))
             }
             if cursorFailed(self.handle, null<*void>(), null<**const void>()) return .Err(.ReadFailed)
         }
-        .Ok
+        .Ok(.None)
     }
 }
 
