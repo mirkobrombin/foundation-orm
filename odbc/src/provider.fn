@@ -1,0 +1,282 @@
+package orm.odbc
+
+import orm
+import std.collections
+import std.text
+
+struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter {
+    connection own Connection
+    dialect orm.SqlDialect
+    keys orm.Row
+
+    fn PrimaryKey(&self, $table String, $column String) void {
+        self.keys.Set($table, orm.Value { Kind = .Text Text = column })
+    }
+
+    fn Schema(&self, sql String) Result<void, orm.StoreError> {
+        const affected = self.connection.Command(sql) else failure { return .Err(providerError($failure)) }
+        .Ok
+    }
+
+    fn Execute(
+        &self, table String, &filter orm.Filter, page orm.Page
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        var query = orm.SelectFrom(text.Copy(table))
+        query.Where(filter.Copy())
+        query.Page = page
+        self.Select($query)
+    }
+
+    fn Select(&self, $query orm.SelectQuery) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const sql = orm.CompileSelectChecked(self.dialect, $query) else failure { return .Err(.UnsupportedQuery) }
+        self.read($sql)
+    }
+
+    fn Find(&self, table String, $key orm.Value) Result<Option<orm.Row>, orm.StoreError> {
+        self.findWhere(table, self.keyFilter(table, $key))
+    }
+
+    fn FindComposite(&self, table String, &key orm.CompositeKey) Result<Option<orm.Row>, orm.StoreError> {
+        self.findWhere(table, key.Filter())
+    }
+
+    fn Insert(&self, $table String, $key orm.Value, $row orm.Row) Result<void, orm.StoreError> {
+        var entity = row
+        entity.Set(self.keyColumn(table), $key)
+        self.insertRow(table, $entity)
+    }
+
+    fn InsertGenerated(
+        &self, $table String, $column String, $row orm.Row
+    ) Result<orm.Value, orm.StoreError> {
+        const insert = orm.CompileGeneratedInsert(self.dialect, table, column, $row)
+        const identity = match self.dialect {
+            MySQL: {
+                const affected = self.write($insert) else failure { return .Err(failure) }
+                orm.SqlFragment {
+                    Text = "SELECT LAST_INSERT_ID() AS " + orm.SqlIdentifier(self.dialect, column)
+                    Parameters = collections.NewList<orm.Value>()
+                }
+            }
+            _: insert
+        }
+        const result = self.read($identity) else failure { return .Err(failure) }
+        var rows = result
+        match rows.PopFront() {
+            Some(found): {
+                var fields = found
+                match fields.Get(column) {
+                    Some(value): .Ok($value)
+                    None: .Err(.MissingKey)
+                }
+            }
+            None: .Err(.MissingKey)
+        }
+    }
+
+    fn Update(&self, table String, $key orm.Value, $changes orm.Row) Result<void, orm.StoreError> {
+        if changes.IsEmpty() return .Ok
+        self.updateRequired(table, $changes, self.keyFilter(table, $key))
+    }
+
+    fn Delete(&self, table String, $key orm.Value) Result<void, orm.StoreError> {
+        self.deleteRequired(table, self.keyFilter(table, $key))
+    }
+
+    fn UpdateWhere(&self, table String, $changes orm.Row, $filter own orm.Filter) Result<i64, orm.StoreError> {
+        const sql = orm.CompileUpdate(self.dialect, table, $changes, $filter) else failure {
+            return match failure {
+                InvalidQuery(error): .Err(.UnsupportedQuery)
+                _: .Err(.InvalidStatement)
+            }
+        }
+        self.write($sql)
+    }
+
+    fn DeleteWhere(&self, table String, $filter own orm.Filter) Result<i64, orm.StoreError> {
+        const sql = orm.CompileDeleteChecked(self.dialect, table, $filter) else failure { return .Err(.UnsupportedQuery) }
+        self.write($sql)
+    }
+
+    fn Upsert(&self, table String, $row orm.Row, targets [String], updates [String]) Result<i64, orm.StoreError> {
+        const sql = orm.CompileUpsert(self.dialect, table, $row, targets, updates) else failure {
+            return .Err(.InvalidStatement)
+        }
+        self.write($sql)
+    }
+
+    fn Begin(&self) Result<void, orm.StoreError> {
+        self.connection.Begin() else failure { return .Err(providerError($failure)) }
+        .Ok
+    }
+
+    fn Commit(&self) Result<void, orm.StoreError> {
+        self.connection.Commit() else failure { return .Err(providerError($failure)) }
+        .Ok
+    }
+
+    fn Rollback(&self) Result<void, orm.StoreError> {
+        self.connection.Rollback() else failure { return .Err(providerError($failure)) }
+        .Ok
+    }
+}
+
+fn OpenMySQL(options String) Result<own Provider, orm.StoreError> {
+    openProvider(options, .MySQL)
+}
+
+fn OpenSQLServer(options String) Result<own Provider, orm.StoreError> {
+    openProvider(options, .SQLServer)
+}
+
+fn openProvider(options String, dialect orm.SqlDialect) Result<own Provider, orm.StoreError> {
+    const connection = Open(options) else failure { return .Err(providerError($failure)) }
+    .Ok(own Provider { connection = connection dialect = dialect keys = orm.NewRow() })
+}
+
+methods Provider {
+    fn keyColumn(&self, table String) String {
+        match self.keys.Get(table) { Some(value): text.Copy(value.Text) None: "id" }
+    }
+
+    fn keyFilter(&self, table String, $key orm.Value) own orm.Filter {
+        orm.Where(orm.Condition { Column = self.keyColumn(table) Operator = .Equal Value = key })
+    }
+
+    fn findWhere(&self, table String, $filter own orm.Filter) Result<Option<orm.Row>, orm.StoreError> {
+        var predicate = filter
+        const rows = self.Execute(table, &predicate, orm.Page { Limit = 1 }) else failure { return .Err(failure) }
+        var selected = rows
+        .Ok(selected.PopFront())
+    }
+
+    fn insertRow(&self, table String, $row orm.Row) Result<void, orm.StoreError> {
+        const affected = self.write(orm.CompileInsert(self.dialect, table, $row)) else failure { return .Err(failure) }
+        .Ok
+    }
+
+    fn sql(self, sql String) String {
+        match self.dialect { SQLServer: positionalMarkers(sql) _: text.Copy(sql) }
+    }
+
+    fn write(&self, $fragment orm.SqlFragment) Result<i64, orm.StoreError> {
+        const orm.SqlFragment { Text Parameters } = fragment
+        const bindings = providerParameters($Parameters) else failure { return .Err(failure) }
+        const affected = self.connection.CommandWith(self.sql(Text), $bindings) else failure {
+            return .Err(providerError($failure))
+        }
+        .Ok(affected)
+    }
+
+    fn read(&self, $fragment orm.SqlFragment) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const orm.SqlFragment { Text Parameters } = fragment
+        const bindings = providerParameters($Parameters) else failure { return .Err(failure) }
+        const fetched = self.connection.Query(self.sql(Text), $bindings) else failure {
+            return .Err(providerError($failure))
+        }
+        var pending = fetched
+        var rows = collections.NewList<orm.Row>()
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(row): {
+                    const decoded = providerRow($row) else failure { return .Err(failure) }
+                    rows.PushFront($decoded)
+                }
+                None: {}
+            }
+        }
+        .Ok(resultOrder($rows))
+    }
+
+    fn updateRequired(&self, table String, $changes orm.Row, $filter own orm.Filter) Result<void, orm.StoreError> {
+        var predicate = filter
+        const probe = predicate.Copy()
+        const count = self.UpdateWhere(table, $changes, $predicate) else failure { return .Err(failure) }
+        if count == 0 {
+            const existing = self.findWhere(table, $probe) else failure { return .Err(failure) }
+            match existing {
+                None: { return .Err(.MissingKey) }
+                Some(row): {}
+            }
+        }
+        .Ok
+    }
+
+    fn deleteRequired(&self, table String, $filter own orm.Filter) Result<void, orm.StoreError> {
+        const count = self.DeleteWhere(table, $filter) else failure { return .Err(failure) }
+        if count == 0 return .Err(.MissingKey)
+        .Ok
+    }
+}
+
+fn providerParameters($values own collections.List<orm.Value>) Result<own collections.List<Parameter>, orm.StoreError> {
+    var pending = values
+    var bindings = collections.NewList<Parameter>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(value): {
+                const binding = match value.Kind {
+                    Null: Parameter.Null
+                    Text: Parameter.Text(text.Copy(value.Text))
+                    Integer: Parameter.Integer(value.Integer)
+                    Float: Parameter.Float(value.Float)
+                    Boolean: Parameter.Boolean(value.Boolean)
+                    Binary: {
+                        const data = value.Binary() else { return .Err(.UnsupportedValue) }
+                        Parameter.Binary($data)
+                    }
+                }
+                bindings.PushFront($binding)
+            }
+            None: {}
+        }
+    }
+    .Ok(resultOrder($bindings))
+}
+
+fn providerRow($row ResultRow) Result<orm.Row, orm.StoreError> {
+    const ResultRow { Columns } = row
+    var pending = Columns
+    var fields = orm.NewRow()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): {
+                const ResultColumn { Name Value } = column
+                const value = match Value {
+                    Null: orm.Value { Kind = .Null }
+                    Text(content): orm.Value { Kind = .Text Text = content }
+                    Integer(number): orm.Value { Kind = .Integer Integer = number }
+                    Float(number): orm.Value { Kind = .Float Float = number }
+                    Boolean(flag): orm.Value { Kind = .Boolean Boolean = flag }
+                    Binary(data): {
+                        const decoded = orm.BinaryValue(data) else { return .Err(.UnsupportedValue) }
+                        decoded
+                    }
+                }
+                fields.Set($Name, $value)
+            }
+            None: {}
+        }
+    }
+    .Ok($fields)
+}
+
+fn providerError($error Error) orm.StoreError {
+    match error {
+        TransactionActive: .TransactionActive
+        NoTransaction: .NoTransaction
+        Driver(info): {
+            if (info.State == "23000" || info.State == "23505") &&
+                (info.Code == 1062 || info.Code == 2601 || info.Code == 2627 || info.State == "23505") {
+                return .DuplicateKey
+            }
+            .Native(info.Code)
+        }
+        InvalidText: .UnsupportedValue
+        Allocation: .UnsupportedValue
+        UnexpectedRows: .InvalidStatement
+        NoResultSet: .InvalidStatement
+        Native(status): .Native(i32.From(status))
+        _: .Native(-1)
+    }
+}

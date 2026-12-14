@@ -1,0 +1,54 @@
+package orm.odbc
+
+import std.text
+
+// ODBC takes positional markers while the SQL Server compiler emits numbered names.
+fn positionalMarkers(sql String) String {
+    var rendered = ""
+    var start u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(sql)
+    while index < length {
+        const byte = sqlByte(sql, index)
+        const closing u64 = if byte == 91 { 93 } else { byte }
+        if byte == 39 || byte == 34 || byte == 91 {
+            index = quotedEnd(sql, index + 1, closing)
+            continue
+        }
+        if byte == 64 && sqlByte(sql, index + 1) == 112 && sqlDigit(sqlByte(sql, index + 2)) {
+            const prefix = text.Slice(sql, start, index) else { return text.Copy(sql) }
+            rendered = rendered + prefix + "?"
+            index += 2
+            while sqlDigit(sqlByte(sql, index)) {
+                index += 1
+            }
+            start = index
+            continue
+        }
+        index += 1
+    }
+    const tail = text.Slice(sql, start, length) else { return text.Copy(sql) }
+    rendered + tail
+}
+
+fn quotedEnd(sql String, from u64, closing u64) u64 {
+    var index = from
+    while index < text.ByteLen(sql) {
+        const byte = sqlByte(sql, index)
+        index += 1
+        if byte == closing {
+            if sqlByte(sql, index) != closing return index
+            index += 1
+        }
+    }
+    index
+}
+
+fn sqlByte(sql String, index u64) u64 {
+    const byte = text.ByteAt(sql, index) else { return 0 }
+    byte
+}
+
+fn sqlDigit(byte u64) bool {
+    byte >= 48 && byte <= 57
+}

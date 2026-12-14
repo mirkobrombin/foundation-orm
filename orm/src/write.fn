@@ -12,14 +12,44 @@ enum WriteError {
 
 // Inserts exactly the supplied columns. Generated or defaulted fields can be omitted by the caller.
 fn CompileInsert(dialect SqlDialect, table String, $row Row) SqlFragment {
+    compileInsert(dialect, table, $row, "")
+}
+
+// Omits the generated key and selects it when the SQL dialect supports an inline result.
+fn CompileGeneratedInsert(dialect SqlDialect, table String, keyColumn String, $row Row) SqlFragment {
+    var values = NewRow()
+    var cells = TakeCells($row)
+    while !cells.IsEmpty() {
+        match cells.PopFront() {
+            Some(cell): {
+                const Cell { Column Value } = cell
+                if Column != keyColumn {
+                    values.Set($Column, $Value)
+                }
+            }
+            None: {}
+        }
+    }
+    const key = SqlIdentifier(dialect, keyColumn)
+    match dialect {
+        SQLServer: compileInsert(dialect, table, $values, " OUTPUT INSERTED." + key)
+        PostgreSQL: {
+            const SqlFragment { Text Parameters } = compileInsert(dialect, table, $values, "")
+            SqlFragment { Text = Text + " RETURNING " + key Parameters = Parameters }
+        }
+        _: compileInsert(dialect, table, $values, "")
+    }
+}
+
+fn compileInsert(dialect SqlDialect, table String, $row Row, output String) SqlFragment {
     const source = SqlIdentifier(dialect, table)
     if row.IsEmpty() {
         const defaults = match dialect { MySQL: " () VALUES ()" _: " DEFAULT VALUES" }
-        return SqlFragment { Text = "INSERT INTO " + source + defaults Parameters = collections.NewList<Value>() }
+        return SqlFragment { Text = "INSERT INTO " + source + text.Copy(output) + defaults Parameters = collections.NewList<Value>() }
     }
     var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
     const cells = compiler.insertCells(TakeCells($row))
-    compiler.finish("INSERT INTO " + source + " (" + text.Copy(cells.columns) + ") VALUES (" +
+    compiler.finish("INSERT INTO " + source + " (" + text.Copy(cells.columns) + ")" + text.Copy(output) + " VALUES (" +
         text.Copy(cells.values) + ")")
 }
 

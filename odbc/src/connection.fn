@@ -9,6 +9,9 @@ enum Error {
     InvalidText
     UnexpectedRows
     NoResultSet
+    TransactionActive
+    NoTransaction
+    ConnectionUnavailable
     Native(i16)
     Driver(Diagnostic)
 }
@@ -21,10 +24,15 @@ struct Diagnostic {
 struct Connection {
     environment *void
     handle *void
+    transaction bool = false
+    usable bool = true
 
     fn drop(&self) void {
         // SAFETY: the connection and its environment are owned by this value.
         unsafe {
+            if self.transaction {
+                discard endTransaction(2, self.handle, 1)
+            }
             discard disconnect(self.handle)
             discard releaseHandle(2, self.handle)
             discard releaseHandle(1, self.environment)
@@ -49,6 +57,7 @@ struct Connection {
     }
 
     fn allocateStatement(self) Result<own statement, Error> {
+        if !self.usable return .Err(.ConnectionUnavailable)
         // SAFETY: ODBC writes a statement handle into the local output slot.
         unsafe {
             var handle = null<*void>()

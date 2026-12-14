@@ -1,0 +1,51 @@
+package orm.odbc
+
+import orm
+import std.env
+
+test "SQL Server positional preparation keeps quoted identifiers and literals intact" {
+    const source = "SELECT [@p1], N'quoted '' @p2', \"@p3\" FROM [items]]@p4] WHERE [id] = @p1 AND [key] = @p10"
+    const expected = "SELECT [@p1], N'quoted '' @p2', \"@p3\" FROM [items]]@p4] WHERE [id] = ? AND [key] = ?"
+    expect(positionalMarkers(source) == expected)
+    const insert = orm.CompileGeneratedInsert(.SQLServer, "items", "id", orm.NewRow())
+    expect(insert.Text == "INSERT INTO [items] OUTPUT INSERTED.[id] DEFAULT VALUES")
+}
+
+test "MySQL ODBC provider runs generated inserts, partial writes and rollback" {
+    const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
+    var provider = opened
+    provider.Schema("CREATE TEMPORARY TABLE items (id BIGINT PRIMARY KEY AUTO_INCREMENT, label VARCHAR(100) NOT NULL, " +
+        "contents BLOB, version BIGINT NOT NULL DEFAULT 1)") else { panic("cannot create MySQL fixture") }
+    var fields = orm.NewRow()
+    fields.Set("label", orm.Value { Kind = .Text Text = "a'b" })
+    fields.Set("contents", orm.Value { Kind = .Binary Text = "AP8=" })
+    const key = provider.InsertGenerated("items", "id", $fields) else { panic("cannot generate a MySQL key") }
+    expect(match key.Kind { Integer: key.Integer > 0 _: false })
+
+    const found = provider.Find("items", key.Copy()) else { panic("cannot read MySQL fixture") }
+    var row = match found { Some(item): item None: { panic("missing MySQL row") } }
+    expect(match row.Get("label") { Some(value): value.Text == "a'b" None: false })
+    expect(match row.Get("contents") { Some(value): value.Text == "AP8=" None: false })
+
+    provider.Begin() else { panic("cannot start MySQL transaction") }
+    var changes = orm.NewRow()
+    changes.Set("label", orm.Value { Kind = .Text Text = "updated" })
+    const version = provider.UpdateVersioned("items", key.Copy(), "version", 1, $changes) else {
+        panic("cannot apply guarded MySQL update")
+    }
+    expect(version == 2)
+    provider.Rollback() else { panic("cannot undo MySQL update") }
+    const unchanged = provider.Find("items", key.Copy()) else { panic("cannot find rolled-back item") }
+    var verified = match unchanged { Some(item): item None: { panic("rolled-back item missing") } }
+    expect(match verified.Get("label") { Some(value): value.Text == "a'b" None: false })
+    provider.Delete("items", key.Copy()) else { panic("cannot delete MySQL fixture") }
+    expect(match provider.Find("items", $key) {
+        Ok(result): match result { None: true Some(value): false }
+        Err(error): false
+    })
+}

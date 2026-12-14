@@ -14,6 +14,21 @@ jobs:
   odbc:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: orm
+          MYSQL_ROOT_PASSWORD: orm-root-test
+          MYSQL_USER: orm
+          MYSQL_PASSWORD: orm-test
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping --host=127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -21,5 +36,7 @@ jobs:
       - uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
         with:
           foundation-version: 1.4.14
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev libsqliteodbc
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev libsqliteodbc odbc-mariadb
       - run: foundationc test odbc
+        env:
+          ORM_MYSQL_ODBC: Driver={MariaDB Unicode};Server=127.0.0.1;Port=${{ job.services.mysql.ports[3306] }};Database=orm;UID=orm;PWD=orm-test

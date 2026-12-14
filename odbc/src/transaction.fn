@@ -1,0 +1,38 @@
+package orm.odbc
+
+methods Connection {
+    fn Begin(&self) Result<void, Error> {
+        if !self.usable return .Err(.ConnectionUnavailable)
+        if self.transaction return .Err(.TransactionActive)
+        // SAFETY: SQL_ATTR_AUTOCOMMIT takes the numeric SQL_AUTOCOMMIT_OFF value as a pointer.
+        unsafe {
+            const status = connectionAttribute(self.handle, 102, null<*void>(), 0)
+            if !succeeded(status) return .Err(diagnostic(2, self.handle, status))
+        }
+        self.transaction = true
+        .Ok
+    }
+
+    fn Commit(&self) Result<void, Error> {
+        self.finishTransaction(0)
+    }
+
+    fn Rollback(&self) Result<void, Error> {
+        self.finishTransaction(1)
+    }
+
+    fn finishTransaction(&self, completion i16) Result<void, Error> {
+        if !self.usable return .Err(.ConnectionUnavailable)
+        if !self.transaction return .Err(.NoTransaction)
+        // SAFETY: this value owns the live connection handle and the active transaction.
+        unsafe {
+            const status = endTransaction(2, self.handle, completion)
+            if !succeeded(status) return .Err(diagnostic(2, self.handle, status))
+            self.transaction = false
+            const restored = connectionAttribute(self.handle, 102, pointerFromAddress<*void>(1), 0)
+            // The transaction has ended. A failed reset makes future commands unsafe to retry here.
+            self.usable = succeeded(restored)
+        }
+        .Ok
+    }
+}
