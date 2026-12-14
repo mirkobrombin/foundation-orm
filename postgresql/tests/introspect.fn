@@ -58,5 +58,11 @@ test "PostgreSQL introspection reads only active-schema base tables and key posi
     const actual = provider.DescribeSchema() else { panic("cannot describe schema") }
     const drift = orm.DetectDrift($expected, $actual)
     expect(drift.IsEmpty())
+    const source = provider.Scaffold() else { panic("cannot scaffold PostgreSQL schema") }
+    expect(text.Contains(source, "struct Items"))
+    expect(text.Contains(source, "Label Option<String>"))
+    expect(text.Contains(source, "CHARACTER VARYING"))
+    expect(text.Contains(source, "'new'"))
+    expect(!text.Contains(source, "Hidden"))
     provider.Rollback() else { panic("cannot roll back introspection fixture") }
 }

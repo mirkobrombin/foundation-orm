@@ -2,5 +2,5 @@ format foundation.lock/v1
 root orm.odbc 0.1.0
 target linux
 native c orm_odbc - sha256:8ff10888cf7b7e72613c728e48088f7032d0531bd1c2bdee2630ef8966760bda
-package orm 0.1.0 sha256:ec0d17520e98c480bd002432dc9b4c20213fd4306041e95cee1635cbece2719e path ../orm
+package orm 0.1.0 sha256:be2fb071b9fd3e3294a178924d1b70eb179da3feb9c401e1305bbc2b367ce69a path ../orm
 edge orm.odbc orm

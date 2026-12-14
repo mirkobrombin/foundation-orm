@@ -12,6 +12,7 @@ fn main(args [String]) i32 {
         "       orm database update <database> <id> <from-snapshot> <to-snapshot>\n" +
         "       orm database update <database> --files <migration> [migration ...]\n" +
         "       orm database seed <database> <model-snapshots-directory> <seeds-directory>\n" +
+        "       orm database scaffold <database>\n" +
         "       orm migrations add <id> <from-snapshot> <to-snapshot> <output>\n" +
         "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n" +
         "       orm migrations script <dialect> [--idempotent] --files <migration> [migration ...]\n" +
@@ -28,6 +29,9 @@ fn main(args [String]) i32 {
     }
     if len(args) >= 4 && args[0] == "database" && args[1] == "check" {
         return checkDatabase(args)
+    }
+    if len(args) == 3 && args[0] == "database" && args[1] == "scaffold" {
+        return scaffoldDatabase(args[2])
     }
     if len(args) == 5 && args[0] == "database" && args[1] == "seed" {
         return seedDatabase(args[2], args[3], args[4])
@@ -54,6 +58,16 @@ fn main(args [String]) i32 {
         return updateDatabase(args[2], args[3], args[4], args[5])
     }
     reportError(usage)
+}
+
+fn scaffoldDatabase(database String) i32 {
+    const opened = sqlite.OpenReadOnlyProvider(database) else { return reportError("Could not open SQLite database.\n") }
+    var provider = opened
+    provider.Begin() else { return reportError("Could not begin SQLite schema read.\n") }
+    const generated = provider.Scaffold() else { return reportError("Could not scaffold SQLite schema.\n") }
+    provider.Commit() else { return reportError("Could not complete SQLite schema read.\n") }
+    io.WriteStdoutText(generated) else { return 1 }
+    0
 }
 
 fn checkDatabase(args [String]) i32 {

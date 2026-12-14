@@ -18,6 +18,36 @@ struct LiveTable {
 }
 
 methods Provider {
+    fn Scaffold(&self) Result<String, orm.StoreError> {
+        const observed = self.IntrospectSchema() else failure { return .Err(failure) }
+        var pending = observed
+        var tables = collections.NewList<orm.ScaffoldTable>()
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(table): {
+                    const LiveTable { Name Columns } = table
+                    var live = Columns
+                    var fields = collections.NewList<orm.ScaffoldColumn>()
+                    while !live.IsEmpty() {
+                        match live.PopFront() {
+                            Some(column): {
+                                const LiveColumn { Name SqlType Nullable PrimaryKeyPosition Default } = column
+                                fields.PushFront(orm.ScaffoldColumn {
+                                    Name = Name SqlType = SqlType Nullable = Nullable
+                                    PrimaryKeyPosition = PrimaryKeyPosition Default = Default
+                                })
+                            }
+                            None: {}
+                        }
+                    }
+                    tables.PushFront(orm.ScaffoldTable { Name = Name Columns = scaffoldOrder($fields) })
+                }
+                None: {}
+            }
+        }
+        orm.ScaffoldModels(scaffoldOrder($tables))
+    }
+
     // Reads base tables from the active schema in one statement.
     fn IntrospectSchema(&self) Result<own collections.List<LiveTable>, orm.StoreError> {
         const sql = "SELECT t.table_name AS table_name, c.column_name, upper(c.data_type) AS sql_type, " +
@@ -102,6 +132,18 @@ methods Provider {
         }
         .Ok($tables)
     }
+}
+
+fn scaffoldOrder<T>($items own collections.List<T>) own collections.List<T> {
+    var pending = items
+    var ordered = collections.NewList<T>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(item): ordered.PushFront($item)
+            None: {}
+        }
+    }
+    ordered
 }
 
 fn schemaText(&row orm.Row, field String) String {

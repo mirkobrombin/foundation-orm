@@ -75,6 +75,10 @@ foundationc build ormcli -o orm-bin
 ./orm-bin database check app.db users.json groups.json
 ```
 
+Generate Foundation structs and explicit column mappings from a SQLite database
+with `./orm-bin database scaffold app.db > models.fn`. Use `Scaffold()` on
+the PostgreSQL provider to generate models for its active schema.
+
 Generate SQL for two snapshots of the same table with
 `./orm-bin migrations script sqlite before.json after.json`. The dialect can
 also be `postgres`, `mysql`, or `sqlserver`.

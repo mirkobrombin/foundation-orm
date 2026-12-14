@@ -18,6 +18,36 @@ struct LiveTable {
 }
 
 methods Provider {
+    fn Scaffold(&self) Result<String, orm.StoreError> {
+        const observed = self.IntrospectSchema() else failure { return .Err(failure) }
+        var pending = observed
+        var tables = collections.NewList<orm.ScaffoldTable>()
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(table): {
+                    const LiveTable { Name Columns } = table
+                    var live = Columns
+                    var fields = collections.NewList<orm.ScaffoldColumn>()
+                    while !live.IsEmpty() {
+                        match live.PopFront() {
+                            Some(column): {
+                                const LiveColumn { Name SqlType Nullable PrimaryKeyPosition Default } = column
+                                fields.PushFront(orm.ScaffoldColumn {
+                                    Name = Name SqlType = SqlType Nullable = Nullable
+                                    PrimaryKeyPosition = PrimaryKeyPosition Default = Default
+                                })
+                            }
+                            None: {}
+                        }
+                    }
+                    tables.PushFront(orm.ScaffoldTable { Name = Name Columns = inOrder($fields) })
+                }
+                None: {}
+            }
+        }
+        orm.ScaffoldModels(inOrder($tables))
+    }
+
     fn DescribeSchema(&self) Result<own collections.List<orm.SchemaTable>, orm.StoreError> {
         const observed = self.IntrospectSchema() else failure { return .Err(failure) }
         var live = observed

@@ -1,0 +1,149 @@
+package orm
+
+import std.collections
+import std.format
+import std.json
+import std.text
+
+struct ScaffoldColumn {
+    Name String
+    SqlType String
+    Nullable bool
+    PrimaryKeyPosition i64
+    Default Option<String>
+}
+
+struct ScaffoldTable {
+    Name String
+    Columns own collections.List<ScaffoldColumn>
+}
+
+// Generates a Foundation model package with explicit column mappings.
+fn ScaffoldModels($tables own collections.List<ScaffoldTable>) Result<String, StoreError> {
+    var pending = tables
+    var output = text.NewBuilder()
+    scaffoldWrite(&output, "package models\n\nimport orm\nimport std.bytes\n") else failure { return .Err(failure) }
+    var names = NewRow()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(table): {
+                const name = uniqueModelName(&names, modelIdentifier(table.Name)) else failure { return .Err(failure) }
+                scaffoldTable(&output, name, $table) else failure { return .Err(failure) }
+            }
+            None: {}
+        }
+    }
+    const source = output.Finish() else { return .Err(.InvalidStatement) }
+    .Ok($source)
+}
+
+fn scaffoldTable(&output text.Builder, name String, $table ScaffoldTable) Result<void, StoreError> {
+    const ScaffoldTable { Name Columns } = table
+    const tableName = scaffoldLiteral(Name) else failure { return .Err(failure) }
+    scaffoldWrite(&output, "\nstruct " + text.Copy(name) + " {\n") else failure { return .Err(failure) }
+    var pending = Columns
+    var names = NewRow()
+    var mapping = text.NewBuilder()
+    const count = pending.Len()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): {
+                const member = uniqueModelName(&names, modelIdentifier(column.Name)) else failure { return .Err(failure) }
+                scaffoldColumn(&output, &mapping, member, $column, !pending.IsEmpty()) else failure { return .Err(failure) }
+            }
+            None: {}
+        }
+    }
+    const definitions = mapping.Finish() else { return .Err(.InvalidStatement) }
+    scaffoldWrite(&output, "}\n\nmethods " + text.Copy(name) + " {\n    fn Table() String {\n        " + tableName +
+        "\n    }\n\n    fn Columns() [" + format.I32(count) + "]orm.ModelColumn {\n        [\n" + definitions +
+        "        ]\n    }\n}\n")
+}
+
+fn scaffoldColumn(
+    &output text.Builder, &mapping text.Builder, member String, $column ScaffoldColumn, trailing bool
+) Result<void, StoreError> {
+    const ScaffoldColumn { Name SqlType Nullable PrimaryKeyPosition Default } = column
+    const bucket = sqlTypeBucket(SqlType)
+    const scaffoldTypes { MemberType ColumnType } = scaffoldType(bucket)
+    const declared = if Nullable { "Option<" + text.Copy(MemberType) + ">" } else { text.Copy(MemberType) }
+    scaffoldWrite(&output, "    " + text.Copy(member) + " " + declared + "\n") else failure { return .Err(failure) }
+    const field = scaffoldLiteral(member) else failure { return .Err(failure) }
+    const dbName = scaffoldLiteral(Name) else failure { return .Err(failure) }
+    const sql = scaffoldLiteral(SqlType) else failure { return .Err(failure) }
+    const default = match Default { Some(value): value None: "" }
+    const fallback = scaffoldLiteral(default) else failure { return .Err(failure) }
+    const pk = if PrimaryKeyPosition > 0 { "true" } else { "false" }
+    const optional = if Nullable { "true" } else { "false" }
+    const delimiter = if trailing { "," } else { "" }
+    scaffoldWrite(&mapping, "            orm.ModelColumn { Member = " + field + " Definition = orm.ColumnDef { Name = " +
+        dbName + " Type = ." + ColumnType + " SqlType = " + sql + " PrimaryKey = " + pk + " Nullable = " + optional +
+        " Default = " + fallback + " } }" + delimiter + "\n")
+}
+
+struct scaffoldTypes {
+    MemberType String
+    ColumnType String
+}
+
+fn scaffoldType(bucket u64) scaffoldTypes {
+    if bucket == 2 || bucket == 3 return scaffoldTypes { MemberType = "i64" ColumnType = "Integer" }
+    if bucket == 4 || bucket == 5 return scaffoldTypes { MemberType = "f64" ColumnType = "Float" }
+    if bucket == 6 return scaffoldTypes { MemberType = "bool" ColumnType = "Boolean" }
+    if bucket == 7 return scaffoldTypes { MemberType = "own bytes.Bytes" ColumnType = "Bytes" }
+    scaffoldTypes { MemberType = "String" ColumnType = "Text" }
+}
+
+fn scaffoldWrite(&output text.Builder, source String) Result<void, StoreError> {
+    const written = output.Write(source) else { return .Err(.InvalidStatement) }
+    .Ok
+}
+
+fn scaffoldLiteral(value String) Result<String, StoreError> {
+    const encoded = json.Stringify(.Text(text.Copy(value))) else { return .Err(.InvalidStatement) }
+    .Ok($encoded)
+}
+
+fn uniqueModelName(&names Row, $base String) Result<String, StoreError> {
+    var candidate = text.Copy(base)
+    var index u64 = 2
+    while true {
+        match names.Get(candidate) {
+            Some(value): {
+                candidate = text.Copy(base) + format.U64(index)
+                index += 1
+            }
+            None: {
+                names.Set(text.Copy(candidate), Value { Kind = .Null })
+                return .Ok($candidate)
+            }
+        }
+    }
+    .Err(.InvalidStatement)
+}
+
+fn modelIdentifier(source String) String {
+    var output = text.NewBuilder()
+    var boundary = true
+    var index u64 = 0
+    while index < text.ByteLen(source) {
+        const byte = byteOrZero(source, index)
+        const lower = byte >= 97 && byte <= 122
+        const letter = lower || (byte >= 65 && byte <= 90)
+        if letter || (byte >= 48 && byte <= 57) {
+            const code = if boundary && lower { byte - 32 } else { byte }
+            const wrote = output.WriteCodePoint(code) else { return "Model" }
+            boundary = false
+        } else {
+            boundary = true
+        }
+        index += 1
+    }
+    const name = output.Finish() else { return "Model" }
+    if name == "" return "Model"
+    const first = byteOrZero(name, 0)
+    if (first >= 48 && first <= 57) || name == "String" || name == "Option" || name == "Result" {
+        return "Model" + name
+    }
+    name
+}
