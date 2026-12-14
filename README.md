@@ -20,7 +20,8 @@ inspect the filter tree. The memory provider supports equality, ordering
 comparisons, null checks, offsets and limits.
 
 Load an entry with `FindEntry`, edit it with `EditEntity`, and pass the entries
-for that model to `Save`. A save skips unchanged entries, writes only changed
+for that model to `Save`. Use `Track` and `SaveAll` to write entries from several
+models in one transaction. A save skips unchanged entries, writes only changed
 columns and accepts snapshots and generated keys after commit.
 
 Use `PlanTable` or `PlanIndexedTable` to generate operations from model
@@ -32,8 +33,8 @@ same transaction supplied by the adapter.
 
 - Mapping and tracked edits are explicit Foundation calls. Go's reflection,
   struct tags, and pointer-based field discovery have no direct counterpart here.
-- `Save` takes a batch for one model and uses the caller's provider. A memory
-  provider owns one active transaction and rejects duplicate explicit keys.
+- `SaveAll` applies changes in the caller's order. A memory provider owns one
+  active transaction and rejects duplicate explicit keys.
   Equality uses typed values. Rows support null, integers, floats, text, booleans
   and binary values.
 - The memory query path supports filtering and paging. The SQL compiler emits

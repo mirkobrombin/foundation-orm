@@ -138,3 +138,32 @@ test "SQLite extracts a JSON path and executes the typed comparison" {
     const found = provider.Execute("users", &filter, orm.Page {}) else failure { panic("JSON query failed") }
     expect(found.Len() == 1)
 }
+
+test "SQLite rolls back both model writes when the second model violates a foreign key" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("PRAGMA foreign_keys = ON") else failure { panic("cannot enforce foreign keys") }
+    provider.Schema("CREATE TABLE teams (id INTEGER PRIMARY KEY AUTOINCREMENT)") else failure {
+        panic("cannot create teams")
+    }
+    provider.Schema("CREATE TABLE members (id INTEGER PRIMARY KEY, team INTEGER REFERENCES teams(id))") else failure {
+        panic("cannot create members")
+    }
+    const teamColumns = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    const memberColumns = [orm.ColumnDef { Name = "team" Type = .Integer }]
+    var member = orm.NewRow()
+    member.Set("team", key(99))
+    var items = [
+        orm.Track("teams", teamColumns, orm.AddGenerated("id", orm.NewRow())),
+        orm.Track("members", memberColumns, orm.Add(key(8), $member))
+    ]
+    expect(match orm.SaveAll(&provider, &items) { Ok: false Err(error): true })
+    expect(match items[0].Entry.Key.Kind { Null: true _: false })
+    const absent = provider.Find("teams", key(1)) else failure { panic("cannot check team rollback") }
+    expect(match absent { None: true Some(row): false })
+    items[1].Entry.Entity.Set("team", key(1))
+    orm.SaveAll(&provider, &items) else failure { panic("cannot save both models") }
+    expect(items[0].Entry.Key.Integer == 1)
+    const persisted = provider.Find("members", key(8)) else failure { panic("cannot load saved member") }
+    expect(match persisted { None: false Some(row): true })
+}

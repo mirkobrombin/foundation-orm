@@ -48,3 +48,34 @@ test "failed save rolls back generated inserts and keeps tracked keys unchanged"
     expect(entries[0].Key.Integer == 1)
     expect(match entries[0].Entity.Get("id") { Some(value): value.Integer == 1 None: false })
 }
+
+test "one Unit of Work rolls back every model and publishes generated keys at commit" {
+    const users = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    const groups = [ColumnDef { Name = "name" Type = .Text }]
+    var store = NewMemory()
+    expect(match store.Insert("groups", userKey(), NewRow()) { Ok: true Err(error): false })
+    var group = NewRow()
+    group.Set("name", Value { Kind = .Text Text = "staff" })
+    var work = [
+        Track("users", users, AddGenerated("id", NewRow())),
+        Track("groups", groups, Add(userKey(), $group))
+    ]
+
+    expect(match SaveAll(&store, &work) {
+        Ok: false
+        Err(error): match error { DuplicateKey: true _: false }
+    })
+    expect(match work[0].Entry.Key.Kind { Null: true _: false })
+    expect(match store.Find("users", Value { Kind = .Integer Integer = 1 }) {
+        Ok(found): match found { None: true Some(row): false }
+        Err(error): false
+    })
+
+    expect(match store.Delete("groups", userKey()) { Ok: true Err(error): false })
+    expect(match SaveAll(&store, &work) { Ok: true Err(error): false })
+    expect(work[0].Entry.Key.Integer == 1)
+    expect(match work[1].Entry.State() { Unchanged: true _: false })
+    expect(match store.Begin() { Ok: true Err(error): false })
+    expect(match SaveAll(&store, &work) { Ok: true Err(error): false })
+    expect(match store.Rollback() { Ok: true Err(error): false })
+}

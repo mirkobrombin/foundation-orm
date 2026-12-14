@@ -39,6 +39,11 @@ struct Entry {
     }
 
     fn write(&self, &provider Provider, table String, columns [ColumnDef]) Result<Option<Value>, StoreError> {
+        const patch = if isUnchanged(self.state) { self.changes(columns) } else { NewRow() }
+        self.writePrepared(&provider, table, $patch)
+    }
+
+    fn writePrepared(&self, &provider Provider, table String, $patch Row) Result<Option<Value>, StoreError> {
         match self.state {
             Added: {
                 if self.generatedColumn != "" {
@@ -56,9 +61,8 @@ struct Entry {
             }
             Detached: {}
             Unchanged: {
-                const changes = self.changes(columns)
-                if changes.IsEmpty() return .Ok(.None)
-                provider.Update(table, self.Key.Copy(), $changes) else failure { return .Err(failure) }
+                if patch.IsEmpty() return .Ok(.None)
+                provider.Update(table, self.Key.Copy(), $patch) else failure { return .Err(failure) }
             }
         }
         .Ok(.None)
@@ -69,6 +73,12 @@ struct Entry {
         const changes = ChangedFields(&original, &self.Entity, columns)
         self.snapshot = original
         changes
+    }
+
+    fn applyKey(&self, $key Value) void {
+        const column = text.Copy(self.generatedColumn)
+        self.Entity.Set($column, key.Copy())
+        self.Key = key
     }
 
     fn accept(&self) void {
@@ -145,9 +155,7 @@ fn Save(
         match generated.PopFront() {
             Some(assigned): {
                 const generatedKey { index as entryIndex key } = assigned
-                const column = text.Copy(entries[entryIndex].generatedColumn)
-                entries[entryIndex].Entity.Set($column, key.Copy())
-                entries[entryIndex].Key = key
+                entries[entryIndex].applyKey($key)
             }
             None: {}
         }
@@ -159,4 +167,9 @@ fn Save(
         index += 1
     }
     .Ok
+}
+
+
+fn isUnchanged(state EntityState) bool {
+    match state { Unchanged: true _: false }
 }

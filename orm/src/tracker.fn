@@ -7,20 +7,23 @@ fn ChangedFields(&snapshot Row, &entity Row, columns [ColumnDef]) Row {
     var changes = NewRow()
     var index usize = 0
     while index < len(columns) {
-        const name = text.Copy(columns[index].Name)
-        if !columns[index].Computed {
-            match entity.Get(name) {
-                Some(value): {
-                    if differs(snapshot.Get(name), value) {
-                        changes.Set($name, $value)
-                    }
-                }
-                None: {}
-            }
-        }
+        recordChange(&snapshot, &entity, columns[index], &changes)
         index += 1
     }
     changes
+}
+
+fn recordChange(&snapshot Row, &entity Row, column ColumnDef, &changes Row) void {
+    if column.Computed return
+    const name = text.Copy(column.Name)
+    match entity.Get(name) {
+        Some(value): {
+            if differs(snapshot.Get(name), value) {
+                changes.Set($name, $value)
+            }
+        }
+        None: {}
+    }
 }
 
 fn differs($previous Option<Value>, current Value) bool {

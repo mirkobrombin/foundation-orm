@@ -1,0 +1,91 @@
+package orm
+
+import std.collections
+import std.text
+
+struct WorkItem {
+    Table String
+    Entry Entry
+    columns own collections.List<ColumnDef>
+
+    fn patch(&self) Row {
+        if !isUnchanged(self.Entry.state) return NewRow()
+        var changes = NewRow()
+        var staged = collections.NewList<ColumnDef>()
+        var snapshot = replace self.Entry.snapshot with NewRow()
+        while !self.columns.IsEmpty() {
+            match self.columns.PopFront() {
+                Some(column): {
+                    recordChange(&snapshot, &self.Entry.Entity, column, &changes)
+                    staged.PushFront($column)
+                }
+                None: {}
+            }
+        }
+        self.columns = inSqlOrder($staged)
+        self.Entry.snapshot = snapshot
+        changes
+    }
+}
+
+fn Track($table String, columns [ColumnDef], $entry Entry) WorkItem {
+    WorkItem { Table = table Entry = entry columns = copyColumns(columns) }
+}
+
+struct AcceptedWork {
+    index usize
+    key Option<Value>
+}
+
+// Saves work for all models together. The caller chooses the order for related writes.
+fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
+    var prepared = collections.NewList<AcceptedWork>()
+    var started = false
+    var index usize = 0
+    while index < len(items) {
+        const patch = items[index].patch()
+        const pending = match items[index].Entry.state {
+            Added: true
+            Deleted: true
+            Unchanged: !patch.IsEmpty()
+            Detached: false
+        }
+        if pending {
+            if !started {
+                provider.Begin() else failure { return .Err(failure) }
+                started = true
+            }
+            const result = writeWork(&items[index], &provider, $patch) else failure {
+                discard provider.Rollback()
+                return .Err(failure)
+            }
+            prepared.PushFront(AcceptedWork { index = index key = result })
+        }
+        index += 1
+    }
+    if !started return .Ok
+
+    provider.Commit() else failure {
+        discard provider.Rollback()
+        return .Err(failure)
+    }
+    while !prepared.IsEmpty() {
+        match prepared.PopFront() {
+            Some(work): {
+                const AcceptedWork { index as entryIndex key } = work
+                match key {
+                    Some(value): items[entryIndex].Entry.applyKey($value)
+                    None: {}
+                }
+                items[entryIndex].Entry.accept()
+            }
+            None: {}
+        }
+    }
+    .Ok
+}
+
+fn writeWork(&item WorkItem, &provider Provider, $patch Row) Result<Option<Value>, StoreError> {
+    const table = text.Copy(item.Table)
+    item.Entry.writePrepared(&provider, table, $patch)
+}
