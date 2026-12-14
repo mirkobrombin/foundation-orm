@@ -1,0 +1,48 @@
+package orm.postgresql
+
+import orm
+import std.env
+
+struct vectorDocument {}
+
+test "pgvector orders typed and filtered results through the native provider" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else failure { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const opened = OpenProvider(dsn) else failure { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Schema("CREATE EXTENSION IF NOT EXISTS vector") else failure { panic("cannot enable pgvector") }
+    provider.Schema("CREATE TEMP TABLE documents (id bigint PRIMARY KEY, active boolean, embedding vector(2))") else {
+        panic("cannot create documents")
+    }
+    provider.Schema("INSERT INTO documents VALUES (1, true, '[3,0]'), (2, true, '[1,1]'), (3, false, '[1,0]')") else {
+        panic("cannot seed document vectors")
+    }
+    expect(nearestDocument(&provider, .Cosine) == 1)
+    expect(nearestDocument(&provider, .L2) == 2)
+    expect(nearestDocument(&provider, .NegativeInnerProduct) == 1)
+}
+
+fn nearestDocument(&provider Provider, metric orm.VectorMetric) i64 {
+    const probe [2]f32 = [1.0, 0.0]
+    var query = orm.SelectFrom("documents")
+    query.Select(orm.Selection { Field = orm.ColumnRef { Column = "id" } })
+    query.Where(orm.Where(orm.Condition {
+        Column = "active" Operator = .Equal Value = orm.Value { Kind = .Boolean Boolean = true }
+    }))
+    query.OrderByDistance(orm.Distance(orm.VectorField<vectorDocument> { Column = "embedding" }, metric, probe), false)
+    query.Page = orm.Page { Limit = 1 }
+    const loaded = provider.Select($query) else failure { panic("cannot select nearest document") }
+    var rows = loaded
+    const found = match rows.PopFront() {
+        Some(row): row
+        None: { panic("missing nearest document") }
+    }
+    var row = found
+    match row.Get("id") {
+        Some(value): value.Integer
+        None: { panic("missing document ID") }
+    }
+}
