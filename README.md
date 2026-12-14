@@ -79,6 +79,12 @@ Generate Foundation structs and explicit column mappings from a SQLite database
 with `./orm-bin database scaffold app.db > models.fn`. Use `Scaffold()` on
 the PostgreSQL provider to generate models for its active schema.
 
+Copy shared columns between existing SQLite databases with
+`./orm-bin database sync source.db destination.db`. The command matches rows
+by the destination primary key and commits each table separately. Use
+`SyncDatabase` with SQL providers to select source and destination schemas
+programmatically.
+
 Generate SQL for two snapshots of the same table with
 `./orm-bin migrations script sqlite before.json after.json`. The dialect can
 also be `postgres`, `mysql`, or `sqlserver`.

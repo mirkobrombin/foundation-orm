@@ -4,7 +4,7 @@ import orm
 import std.collections
 import std.text
 
-struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter, orm.MigrationStore {
+struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter, orm.MigrationStore, orm.SyncReader {
     connection own Connection
     dialect orm.SqlDialect
     keys orm.Row

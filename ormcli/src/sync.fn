@@ -1,0 +1,34 @@
+package ormcli
+
+import orm
+import orm.sqlite
+import std.fs
+import std.io
+import std.text
+
+fn syncSQLiteDatabases(from String, to String) i32 {
+    if from == to return reportError("Source and destination must be separate SQLite databases.\n")
+    const exists = fs.Exists(to) else { return reportError("Could not check the destination database.\n") }
+    if !exists return reportError("The destination SQLite database must already exist.\n")
+    const openedSource = sqlite.OpenReadOnlyProvider(from) else {
+        return reportError("Could not open the source SQLite database.\n")
+    }
+    const openedTarget = sqlite.OpenProvider(to) else {
+        return reportError("Could not open the destination SQLite database.\n")
+    }
+    var source = openedSource
+    var target = openedTarget
+    source.Begin() else { return reportError("Could not begin the source snapshot.\n") }
+    const tables = source.ReadSyncSchema() else { return reportError("Could not read the source schema.\n") }
+    const destination = target.ReadSyncSchema() else { return reportError("Could not read the destination schema.\n") }
+    orm.SyncDatabase(&source, &target, $tables, $destination) else failure {
+        return match failure {
+            NoSharedTables: reportError("Source and destination have no shared tables.\n")
+            MissingKey(table): reportError("Shared columns omit a destination primary key in " + text.Copy(table) + ".\n")
+            WriteFailed(error): reportError("Could not synchronize table " + text.Copy(error.Table) + ".\n")
+        }
+    }
+    source.Commit() else { return reportError("Could not close the source snapshot.\n") }
+    io.WriteStdoutText("Synchronized SQLite databases.\n") else { return 1 }
+    0
+}

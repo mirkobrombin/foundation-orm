@@ -1,0 +1,47 @@
+package orm.postgresql
+
+import orm
+import std.env
+
+test "PostgreSQL streams shared projections into destination schema transactions" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const openedSource = OpenProvider(dsn) else { panic("cannot open PostgreSQL sync source") }
+    const openedTarget = OpenProvider(dsn) else { panic("cannot open PostgreSQL sync destination") }
+    var source = openedSource
+    var target = openedTarget
+    source.Schema("CREATE SCHEMA orm_sync_source") else { panic("cannot create PostgreSQL sync source schema") }
+    target.Schema("CREATE SCHEMA orm_sync_target") else { panic("cannot create PostgreSQL sync target schema") }
+    source.Schema("SET search_path TO orm_sync_source") else { panic("cannot set source search path") }
+    target.Schema("SET search_path TO orm_sync_target") else { panic("cannot set destination search path") }
+    source.Schema("CREATE TABLE sync_records (id BIGINT PRIMARY KEY, label TEXT, payload BYTEA)") else {
+        panic("cannot create source data")
+    }
+    target.Schema("CREATE TABLE sync_records (id BIGINT PRIMARY KEY, label TEXT, payload BYTEA, local TEXT DEFAULT 'local')") else {
+        panic("cannot create destination data")
+    }
+    source.Schema("INSERT INTO sync_records VALUES (1,'updated',decode('00ff','hex')),(2,'inserted',NULL)") else {
+        panic("cannot seed source data")
+    }
+    target.Schema("INSERT INTO sync_records VALUES (1,'old',NULL,'keep')") else { panic("cannot seed destination data") }
+    const tables = source.ReadSyncSchema() else { panic("cannot read PostgreSQL source schema") }
+    const destination = target.ReadSyncSchema() else { panic("cannot read PostgreSQL destination schema") }
+    orm.SyncDatabase(&source, &target, $tables, $destination) else { panic("cannot sync PostgreSQL tables") }
+    const selected = target.Find("sync_records", orm.Value { Kind = .Integer Integer = 1 }) else {
+        panic("cannot find synchronized PostgreSQL row")
+    }
+    var updated = match selected { Some(row): row None: { panic("synchronized row missing") } }
+    expect(match updated.Get("label") { Some(value): value.Text == "updated" None: false })
+    expect(match updated.Get("payload") { Some(value): value.Text == "AP8=" None: false })
+    expect(match updated.Get("local") { Some(value): value.Text == "keep" None: false })
+    const second = target.Find("sync_records", orm.Value { Kind = .Integer Integer = 2 }) else {
+        panic("cannot find inserted PostgreSQL row")
+    }
+    var inserted = match second { Some(row): row None: { panic("inserted row missing") } }
+    expect(match inserted.Get("local") { Some(value): value.Text == "local" None: false })
+    target.Schema("DROP SCHEMA orm_sync_target CASCADE") else { panic("cannot drop sync destination fixture") }
+    source.Schema("DROP SCHEMA orm_sync_source CASCADE") else { panic("cannot drop sync source fixture") }
+}

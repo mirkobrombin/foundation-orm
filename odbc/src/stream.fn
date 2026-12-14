@@ -4,6 +4,12 @@ import orm
 import std.collections
 
 methods Provider {
+    fn StreamSyncRows(
+        &self, $query orm.SelectQuery, visit fn($orm.Row) Result<bool, orm.StoreError>
+    ) Result<void, orm.StoreError> {
+        self.Stream($query, visit)
+    }
+
     // Visits rows within the lifetime of the prepared ODBC statement.
     fn Stream(
         &self, $query orm.SelectQuery, visit fn($orm.Row) Result<bool, orm.StoreError>

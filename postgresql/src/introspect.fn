@@ -19,7 +19,16 @@ struct LiveTable {
 
 methods Provider {
     fn Scaffold(&self) Result<String, orm.StoreError> {
-        const observed = self.IntrospectSchema() else failure { return .Err(failure) }
+        const tables = self.readModelSchema(false) else failure { return .Err(failure) }
+        orm.ScaffoldModels($tables)
+    }
+
+    fn ReadSyncSchema(&self) Result<own collections.List<orm.ScaffoldTable>, orm.StoreError> {
+        self.readModelSchema(true)
+    }
+
+    fn readModelSchema(&self, includeHistory bool) Result<own collections.List<orm.ScaffoldTable>, orm.StoreError> {
+        const observed = self.readLiveSchema(includeHistory) else failure { return .Err(failure) }
         var pending = observed
         var tables = collections.NewList<orm.ScaffoldTable>()
         while !pending.IsEmpty() {
@@ -45,11 +54,16 @@ methods Provider {
                 None: {}
             }
         }
-        orm.ScaffoldModels(scaffoldOrder($tables))
+        .Ok(scaffoldOrder($tables))
     }
 
     // Reads base tables from the active schema in one statement.
     fn IntrospectSchema(&self) Result<own collections.List<LiveTable>, orm.StoreError> {
+        self.readLiveSchema(false)
+    }
+
+    fn readLiveSchema(&self, includeHistory bool) Result<own collections.List<LiveTable>, orm.StoreError> {
+        const skipHistory = if includeHistory { "" } else { "AND t.table_name <> '_wormhole_migrations_history' " }
         const sql = "SELECT t.table_name AS table_name, c.column_name, upper(c.data_type) AS sql_type, " +
             "c.is_nullable = 'YES' AS nullable, c.column_default, COALESCE(pk.ordinal_position, 0) AS pk " +
             "FROM information_schema.tables AS t " +
@@ -65,7 +79,7 @@ methods Provider {
             ") AS pk ON pk.table_schema = c.table_schema AND pk.table_name = c.table_name " +
             "AND pk.column_name = c.column_name " +
             "WHERE t.table_schema = current_schema() AND t.table_type = 'BASE TABLE' " +
-            "AND t.table_name <> '_wormhole_migrations_history' " +
+            skipHistory +
             "ORDER BY t.table_name DESC, c.ordinal_position DESC"
         const queried = self.connection.Execute(sql, collections.NewList<Option<String>>()) else failure {
             return .Err(storeError($failure))

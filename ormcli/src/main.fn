@@ -13,6 +13,7 @@ fn main(args [String]) i32 {
         "       orm database update <database> --files <migration> [migration ...]\n" +
         "       orm database seed <database> <model-snapshots-directory> <seeds-directory>\n" +
         "       orm database scaffold <database>\n" +
+        "       orm database sync <source-database> <destination-database>\n" +
         "       orm migrations add <id> <from-snapshot> <to-snapshot> <output>\n" +
         "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n" +
         "       orm migrations script <dialect> [--idempotent] --files <migration> [migration ...]\n" +
@@ -32,6 +33,9 @@ fn main(args [String]) i32 {
     }
     if len(args) == 3 && args[0] == "database" && args[1] == "scaffold" {
         return scaffoldDatabase(args[2])
+    }
+    if len(args) == 4 && args[0] == "database" && args[1] == "sync" {
+        return syncSQLiteDatabases(args[2], args[3])
     }
     if len(args) == 5 && args[0] == "database" && args[1] == "seed" {
         return seedDatabase(args[2], args[3], args[4])
