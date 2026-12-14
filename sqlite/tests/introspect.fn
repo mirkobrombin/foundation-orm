@@ -1,0 +1,84 @@
+package orm.sqlite
+
+test "SQLite introspection preserves defaults, key positions and quoted names" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE \"quoted\"\" table\" (a integer, b int, note text NOT NULL DEFAULT 'a b', PRIMARY KEY (a, b))") else failure {
+        panic("cannot create parent")
+    }
+    provider.Schema("CREATE TABLE child (a int, b int, FOREIGN KEY (a, b) REFERENCES \"quoted\"\" table\" (a, b) ON DELETE CASCADE)") else failure {
+        panic("cannot create child")
+    }
+    provider.Schema("CREATE UNIQUE INDEX child_b_a ON child (b, a)") else failure {
+        panic("cannot create index")
+    }
+    provider.Schema("CREATE TABLE _wormhole_migrations_history (id int)") else failure {
+        panic("cannot create history")
+    }
+    provider.Schema("CREATE VIEW visible_view AS SELECT * FROM child") else failure {
+        panic("cannot create view")
+    }
+
+    const scanned = provider.IntrospectSchema() else failure { panic("cannot introspect schema") }
+    var tables = scanned
+    expect(match tables.PopFront() { Some(table): table.Name == "child" None: false })
+    const parent = match tables.PopFront() { Some(table): table None: { panic("missing parent") } }
+    expect(parent.Name == "quoted\" table")
+    expect(tables.IsEmpty())
+    const LiveTable { Name Columns } = parent
+    var columns = Columns
+    expect(match columns.PopFront() {
+        Some(column): column.Name == "a" && column.SqlType == "INTEGER" && column.PrimaryKeyPosition == 1
+        None: false
+    })
+    expect(match columns.PopFront() {
+        Some(column): column.Name == "b" && column.PrimaryKeyPosition == 2
+        None: false
+    })
+    expect(match columns.PopFront() {
+        Some(column): {
+            const LiveColumn { Name SqlType Nullable PrimaryKeyPosition Default } = column
+            !Nullable && match Default { Some(value): value == "'a b'" None: false }
+        }
+        None: false
+    })
+
+    const foundIndexes = provider.IntrospectIndexes("child") else failure { panic("cannot read indexes") }
+    var indexes = foundIndexes
+    expect(match indexes.PopFront() {
+        Some(row): {
+            var fields = row
+            schemaText(&fields, "name") == "child_b_a" && schemaText(&fields, "column_name") == "b" &&
+                schemaInteger(&fields, "unique") == 1
+        }
+        None: false
+    })
+    expect(match indexes.PopFront() {
+        Some(row): {
+            var fields = row
+            schemaText(&fields, "column_name") == "a"
+        }
+        None: false
+    })
+    const foundKeys = provider.IntrospectForeignKeys("child") else failure { panic("cannot read foreign keys") }
+    var keys = foundKeys
+    expect(match keys.PopFront() {
+        Some(row): {
+            var fields = row
+            schemaText(&fields, "table") == "quoted\" table" && schemaText(&fields, "on_delete") == "CASCADE" &&
+                schemaText(&fields, "from") == "a"
+        }
+        None: false
+    })
+    expect(match keys.PopFront() {
+        Some(row): {
+            var fields = row
+            schemaText(&fields, "to") == "b" && schemaInteger(&fields, "seq") == 1
+        }
+        None: false
+    })
+    const missing = provider.IntrospectIndexes("child') UNION SELECT 1 --") else failure {
+        panic("cannot bind unusual name")
+    }
+    expect(missing.IsEmpty())
+}

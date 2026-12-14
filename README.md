@@ -29,6 +29,10 @@ definitions. `WriteSnapshot` and `ReadSnapshot` persist the column model for
 `PlanSnapshot`. `ApplyMigration` runs the operations and records their ID in the
 same transaction supplied by the adapter.
 
+On SQLite, use `IntrospectSchema` to read live tables and column definitions.
+`IntrospectIndexes` and `IntrospectForeignKeys` expose the index and foreign-key
+metadata used to compare a live database against model definitions.
+
 ## Differences from go-wormhole
 
 - Mapping and tracked edits are explicit Foundation calls. Go's reflection,

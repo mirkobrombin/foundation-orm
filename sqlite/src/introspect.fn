@@ -1,0 +1,100 @@
+package orm.sqlite
+
+import orm
+import std.collections
+import std.text
+
+struct LiveColumn {
+    Name String
+    SqlType String
+    Nullable bool
+    PrimaryKeyPosition i64
+    Default Option<String>
+}
+
+struct LiveTable {
+    Name String
+    Columns own collections.List<LiveColumn>
+}
+
+methods Provider {
+    fn IntrospectSchema(&self) Result<own collections.List<LiveTable>, orm.StoreError> {
+        const sql = "SELECT name FROM sqlite_master WHERE type = 'table' " +
+            "AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_' ORDER BY name"
+        const result = self.read("", sql, collections.NewList<orm.Value>()) else failure {
+            return .Err(failure)
+        }
+        var names = result
+        var tables = collections.NewList<LiveTable>()
+        while !names.IsEmpty() {
+            match names.PopFront() {
+                Some(row): {
+                    var fields = row
+                    const name = schemaText(&fields, "name")
+                    const columns = self.introspectColumns(name) else failure { return .Err(failure) }
+                    tables.PushFront(LiveTable { Name = name Columns = columns })
+                }
+                None: {}
+            }
+        }
+        .Ok(inOrder($tables))
+    }
+
+    fn IntrospectIndexes(&self, table String) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const sql = "SELECT indexes.name, indexes.\"unique\", indexes.origin, indexes.partial, " +
+            "columns.seqno, columns.cid, columns.name AS column_name " +
+            "FROM pragma_index_list(?) AS indexes JOIN pragma_index_info(indexes.name) AS columns " +
+            "ORDER BY indexes.name, columns.seqno"
+        self.read("", sql, schemaParameters(table))
+    }
+
+    fn IntrospectForeignKeys(
+        &self, table String
+    ) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const sql = "SELECT id, seq, \"table\", \"from\", \"to\", on_update, on_delete, match " +
+            "FROM pragma_foreign_key_list(?) ORDER BY id, seq"
+        self.read("", sql, schemaParameters(table))
+    }
+
+    fn introspectColumns(&self, table String) Result<own collections.List<LiveColumn>, orm.StoreError> {
+        const sql = "SELECT name, upper(type) AS type, \"notnull\", dflt_value, pk " +
+            "FROM pragma_table_info(?) ORDER BY cid"
+        const result = self.read("", sql, schemaParameters(table)) else failure { return .Err(failure) }
+        var rows = result
+        var columns = collections.NewList<LiveColumn>()
+        while !rows.IsEmpty() {
+            match rows.PopFront() {
+                Some(row): {
+                    var fields = row
+                    const default Option<String> = match fields.Get("dflt_value") {
+                        Some(value): match value.Kind { Text: .Some(text.Copy(value.Text)) _: .None }
+                        None: .None
+                    }
+                    columns.PushFront(LiveColumn {
+                        Name = schemaText(&fields, "name")
+                        SqlType = schemaText(&fields, "type")
+                        Nullable = schemaInteger(&fields, "notnull") == 0
+                        PrimaryKeyPosition = schemaInteger(&fields, "pk")
+                        Default = default
+                    })
+                }
+                None: {}
+            }
+        }
+        .Ok(inOrder($columns))
+    }
+}
+
+fn schemaParameters(table String) own collections.List<orm.Value> {
+    var parameters = collections.NewList<orm.Value>()
+    parameters.PushFront(orm.Value { Kind = .Text Text = text.Copy(table) })
+    parameters
+}
+
+fn schemaText(&row orm.Row, field String) String {
+    match row.Get(field) { Some(value): text.Copy(value.Text) None: "" }
+}
+
+fn schemaInteger(&row orm.Row, field String) i64 {
+    match row.Get(field) { Some(value): value.Integer None: 0 }
+}
