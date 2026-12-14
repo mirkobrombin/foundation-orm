@@ -1,0 +1,139 @@
+package orm
+
+import std.bytes
+import std.collections
+import std.fs
+import std.json
+import std.parse
+import std.text
+
+enum SeedFileError {
+    Read(fs.HostError)
+    Parse(json.Error)
+    Encode(json.WriteError)
+    InvalidRows
+    UnknownColumn(String)
+    InvalidValue(String)
+}
+
+// Decodes an array of column-keyed seed rows while preserving omitted fields.
+fn DecodeSeedRows(source String, &schema Snapshot) Result<own collections.List<Row>, SeedFileError> {
+    const parsed = json.Parse(source) else failure { return .Err(.Parse($failure)) }
+    const items = match parsed {
+        Array(rows): rows
+        _: { return .Err(.InvalidRows) }
+    }
+    var rows = items
+    var types = seedTypes(&schema)
+    var decoded = collections.NewList<Row>()
+    while rows.Len() > 0 {
+        match rows.PopFront() {
+            Some(item): {
+                const row = decodeSeedRow($item, &types) else failure { return .Err(failure) }
+                decoded.PushFront($row)
+            }
+            None: {}
+        }
+    }
+    .Ok(inSqlOrder($decoded))
+}
+
+fn ReadSeedRows(path String, &schema Snapshot, limit u64) Result<own collections.List<Row>, SeedFileError> {
+    const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    DecodeSeedRows(source, &schema)
+}
+
+fn seedTypes(&schema Snapshot) Row {
+    var types = NewRow()
+    var columns = collections.NewList<ColumnDef>()
+    while !schema.Columns.IsEmpty() {
+        match schema.Columns.PopFront() {
+            Some(column): {
+                const kind = match column.Type {
+                    Integer: ValueKind.Integer
+                    Text: ValueKind.Text
+                    Boolean: ValueKind.Boolean
+                    Float: ValueKind.Float
+                    Bytes: ValueKind.Binary
+                }
+                const storage = upperSqlType(column.SqlType)
+                types.Set(text.Copy(column.Name), Value { Kind = kind Boolean = storage == "JSON" || storage == "JSONB" })
+                columns.PushFront($column)
+            }
+            None: {}
+        }
+    }
+    schema.Columns = inSqlOrder($columns)
+    types
+}
+
+fn decodeSeedRow($item json.Value, &types Row) Result<Row, SeedFileError> {
+    const object = match item {
+        Object(fields): fields
+        _: { return .Err(.InvalidRows) }
+    }
+    var row = NewRow()
+    var entries = object
+    while entries.Len() > 0 {
+        match entries.PopFront() {
+            Some(entry): {
+                const json.ObjectEntry { Key Value as input } = entry
+                const expected = match types.Get(Key) {
+                    Some(kind): kind
+                    None: { return .Err(.UnknownColumn($Key)) }
+                }
+                const value = seedValue(expected, $input) else { return .Err(.InvalidValue($Key)) }
+                row.Set($Key, $value)
+            }
+            None: {}
+        }
+    }
+    .Ok($row)
+}
+
+fn seedValue(expected Value, $input json.Value) Result<Value, SeedFileError> {
+    if expected.Boolean {
+        const encoded = json.Stringify($input) else failure { return .Err(.Encode($failure)) }
+        if encoded == "null" return .Ok(Value { Kind = .Null })
+        return .Ok(Value { Kind = .Text Text = encoded })
+    }
+    match input {
+        Null: .Ok(Value { Kind = .Null })
+        Bool(value): match expected.Kind {
+            Boolean: .Ok(Value { Kind = .Boolean Boolean = value })
+            _: .Err(.InvalidRows)
+        }
+        Number(raw): match expected.Kind {
+            Integer: seedInteger(raw)
+            Float: {
+                const number = parse.F64(raw) else { return .Err(.InvalidRows) }
+                .Ok(Value { Kind = .Float Float = number })
+            }
+            _: .Err(.InvalidRows)
+        }
+        Text(value): match expected.Kind {
+            Text: .Ok(Value { Kind = .Text Text = value })
+            Binary: {
+                const decoded = bytes.DecodeBase64(value) else { return .Err(.InvalidRows) }
+                const binary = BinaryValue(decoded) else { return .Err(.InvalidRows) }
+                .Ok($binary)
+            }
+            _: .Err(.InvalidRows)
+        }
+        _: .Err(.InvalidRows)
+    }
+}
+
+fn seedInteger(raw String) Result<Value, SeedFileError> {
+    match parse.I64(raw) {
+        Ok(integer): .Ok(Value { Kind = .Integer Integer = integer })
+        Err(failure): {
+            const number = parse.F64(raw) else { return .Err(.InvalidRows) }
+            const exact = i64.From(number) else { return .Err(.InvalidRows) }
+            const converted = f64.From(exact) else { return .Err(.InvalidRows) }
+            if number != converted return .Err(.InvalidRows)
+            if exact < -9007199254740991 || exact > 9007199254740991 return .Err(.InvalidRows)
+            .Ok(Value { Kind = .Integer Integer = exact })
+        }
+    }
+}

@@ -1,0 +1,54 @@
+package orm
+
+import std.collections
+
+test "seed files keep explicit zero values and decode portable column types" {
+    var schema = seedFileModel()
+    const rows = DecodeSeedRows(
+        "[{\"id\":9007199254740993,\"active\":false,\"metadata\":{\"display\":true},\"payload\":\"AP8=\"}," +
+        "{\"id\":2.0,\"active\":null}]",
+        &schema
+    ) else failure { panic("cannot decode seed rows") }
+    expect(schema.Columns.Len() == 5)
+    var pending = rows
+    const initial = match pending.PopFront() { Some(row): row None: { panic("missing seed") } }
+    var first = initial
+    expect(match first.Get("id") { Some(value): value.Integer == 9007199254740993 None: false })
+    expect(match first.Get("active") {
+        Some(value): match value.Kind { Boolean: !value.Boolean _: false }
+        None: false
+    })
+    expect(match first.Get("label") { None: true Some(value): false })
+    expect(match first.Get("metadata") { Some(value): value.Text == "{\"display\":true}" None: false })
+    expect(match first.Get("payload") { Some(value): value.Text == "AP8=" None: false })
+    const last = match pending.PopFront() { Some(row): row None: { panic("missing second seed") } }
+    var second = last
+    expect(match second.Get("id") { Some(value): value.Integer == 2 None: false })
+    expect(match second.Get("active") { Some(value): match value.Kind { Null: true _: false } None: false })
+}
+
+test "seed files reject unknown columns and incompatible values" {
+    var schema = seedFileModel()
+    expect(match DecodeSeedRows("[{\"name\":\"test\"}]", &schema) {
+        Ok(rows): false
+        Err(error): match error { UnknownColumn(name): name == "name" _: false }
+    })
+    expect(match DecodeSeedRows("[{\"id\":1.5}]", &schema) {
+        Ok(rows): false
+        Err(error): match error { InvalidValue(name): name == "id" _: false }
+    })
+    expect(match DecodeSeedRows("[{\"payload\":\"%not base64\"}]", &schema) {
+        Ok(rows): false
+        Err(error): match error { InvalidValue(name): name == "payload" _: false }
+    })
+}
+
+fn seedFileModel() Snapshot {
+    var columns = collections.NewList<ColumnDef>()
+    columns.PushFront(ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true })
+    columns.PushFront(ColumnDef { Name = "label" Type = .Text Default = "'new'" })
+    columns.PushFront(ColumnDef { Name = "active" Type = .Boolean })
+    columns.PushFront(ColumnDef { Name = "metadata" Type = .Text SqlType = "jsonb" })
+    columns.PushFront(ColumnDef { Name = "payload" Type = .Bytes })
+    Snapshot { Table = "items" Columns = columns }
+}
