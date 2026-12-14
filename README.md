@@ -11,7 +11,7 @@ Its behavior is based on [go-wormhole](https://github.com/fabricatorsltd/go-worm
   statements and transactions.
 - `ormdemo` is an application that uses the public API to insert, load, edit, and
   save a model, then encode and re-diff its schema snapshot.
-- `ormcli` compares saved model snapshots with a live SQLite database.
+- `ormcli` checks live SQLite schemas and generates, scripts, and applies migrations.
 
 ## Using the packages
 
@@ -64,7 +64,7 @@ key conflict.
 The SQL compiler renders PostgreSQL, MySQL, and SQL Server dialects alongside
 SQLite. PostgreSQL vector ordering compiles to parameterized pgvector SQL.
 
-## Check a database
+## Database commands
 
 Pass one snapshot file per expected table. The command opens SQLite in
 read-only mode and exits with status 1 when it reports drift or cannot check
@@ -83,6 +83,16 @@ Apply the plan to SQLite with
 `./orm-bin database update app.db 001_add_label before.json after.json`.
 SQLite records the ID in the same transaction as the schema change and skips
 an ID already recorded.
+
+Save the operations to a migration file and apply one or more files in the
+order supplied:
+
+```sh
+./orm-bin migrations add 001_add_label before.json after.json 001_add_label.json
+./orm-bin database update app.db --files 001_add_label.json
+```
+
+Each migration file has its own transaction and history entry.
 
 ## Building
 
