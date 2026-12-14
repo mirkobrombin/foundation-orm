@@ -89,3 +89,37 @@ test "SQLite preserves binary octets, finite floats and empty blobs as distinct 
         None: false
     })
 }
+
+test "SQLite executes compiled projections and CASE ordering against real rows" {
+    const opened = OpenProvider(":memory:") else failure { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE users (id INTEGER PRIMARY KEY, nickname TEXT, priority INTEGER)") else failure {
+        panic("cannot create users")
+    }
+    var first = orm.NewRow()
+    first.Set("nickname", orm.Value { Kind = .Text Text = "Ada" })
+    first.Set("priority", key(2))
+    var second = orm.NewRow()
+    second.Set("nickname", orm.Value { Kind = .Null })
+    second.Set("priority", key(1))
+    provider.Insert("users", key(1), $first) else failure { panic("cannot insert Ada") }
+    provider.Insert("users", key(2), $second) else failure { panic("cannot insert second row") }
+
+    var label = orm.Coalesce()
+    label.Add(.Column(orm.ColumnRef { Column = "nickname" }))
+    label.Add(.Literal(orm.Value { Kind = .Text Text = "guest" }))
+    var priority = orm.Case()
+    priority.When(orm.Where(orm.IntegerCondition(orm.Eq(orm.Field<Person, i64> { Column = "priority" }, 1))), key(0))
+    priority.Else(key(1))
+
+    var query = orm.SelectFrom("users")
+    query.Select(orm.Selection {
+        Field = orm.ColumnRef { Column = "" } Alias = "label" Expression = .Some(.Coalesce($label))
+    })
+    query.OrderBy(orm.Sort { Field = orm.ColumnRef { Column = "" } Expression = .Some(.Case($priority)) })
+    const returned = provider.Select($query) else failure { panic("cannot select users") }
+    var rows = returned
+    const leading = match rows.PopFront() { Some(row): row None: { panic("missing first result") } }
+    var firstRow = leading
+    expect(match firstRow.Get("label") { Some(value): value.Text == "guest" None: false })
+}

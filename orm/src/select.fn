@@ -24,6 +24,7 @@ struct Selection {
     Field ColumnRef
     Function Aggregate = .Column
     Alias String = ""
+    Expression Option<SqlExpression> = .None
 }
 
 struct Join {
@@ -35,6 +36,7 @@ struct Join {
 struct Sort {
     Field ColumnRef
     Descending bool = false
+    Expression Option<SqlExpression> = .None
 }
 
 enum SetKind {
@@ -111,7 +113,7 @@ methods sqlFilterCompiler {
     fn writeSelect(&self, $query SelectQuery, outer bool) String {
         const SelectQuery { Table Distinct Page columns joins groups sorts sets where having } = query
         const hasOrder = !sorts.IsEmpty()
-        const projection = sqlProjection(self.dialect, inSqlOrder($columns))
+        const projection = self.sqlProjection(inSqlOrder($columns))
         const pageForPrefix = if outer { Page } else { Page {} }
         const prefix = selectPrefix(self.dialect, Distinct, pageForPrefix)
         const source = SqlIdentifier(self.dialect, Table)
@@ -123,7 +125,7 @@ methods sqlFilterCompiler {
         if !outer return head
 
         const compound = self.writeSets(inSqlOrder($sets))
-        const sorted = sqlSorts(self.dialect, inSqlOrder($sorts))
+        const sorted = self.sqlSorts(inSqlOrder($sorts))
         const tail = sqlPage(self.dialect, Page, hasOrder)
         head + compound + sorted + tail
     }
@@ -180,27 +182,33 @@ fn selectPrefix(dialect SqlDialect, distinct bool, page Page) String {
     }
 }
 
-fn sqlProjection(dialect SqlDialect, $columns own collections.List<Selection>) String {
-    var remaining = columns
-    if remaining.IsEmpty() return "*"
-    var rendered = ""
-    while !remaining.IsEmpty() {
-        match remaining.PopFront() {
-            Some(item): {
-                const sql = selectionSql(dialect, item)
-                const separator = if rendered == "" { "" } else { ", " }
-                rendered = rendered + separator + sql
+methods sqlFilterCompiler {
+    fn sqlProjection(&self, $columns own collections.List<Selection>) String {
+        var remaining = columns
+        if remaining.IsEmpty() return "*"
+        var rendered = ""
+        while !remaining.IsEmpty() {
+            match remaining.PopFront() {
+                Some(item): {
+                    const sql = self.selectionSql($item)
+                    const separator = if rendered == "" { "" } else { ", " }
+                    rendered = rendered + separator + sql
+                }
+                None: {}
             }
-            None: {}
         }
+        rendered
     }
-    rendered
-}
 
-fn selectionSql(dialect SqlDialect, item Selection) String {
-    const expression = aggregateSql(dialect, item.Function, item.Field)
-    if item.Alias == "" return expression
-    expression + " AS " + SqlIdentifier(dialect, item.Alias)
+    fn selectionSql(&self, $item Selection) String {
+        const Selection { Field Function Alias Expression } = item
+        const rendered = match Expression {
+            Some(expression): self.expression($expression)
+            None: aggregateSql(self.dialect, Function, Field)
+        }
+        if Alias == "" return rendered
+        rendered + " AS " + SqlIdentifier(self.dialect, Alias)
+    }
 }
 
 fn aggregateSql(dialect SqlDialect, function Aggregate, column ColumnRef) String {
@@ -266,20 +274,28 @@ fn sqlGroups(dialect SqlDialect, $groups own collections.List<ColumnRef>) String
     rendered
 }
 
-fn sqlSorts(dialect SqlDialect, $sorts own collections.List<Sort>) String {
-    var remaining = sorts
-    var rendered = ""
-    while !remaining.IsEmpty() {
-        match remaining.PopFront() {
-            Some(sort): {
-                const prefix = if rendered == "" { " ORDER BY " } else { ", " }
-                const direction = if sort.Descending { " DESC" } else { " ASC" }
-                rendered = rendered + prefix + columnSql(dialect, sort.Field) + direction
+methods sqlFilterCompiler {
+    fn sqlSorts(&self, $sorts own collections.List<Sort>) String {
+        var remaining = sorts
+        var rendered = ""
+        while !remaining.IsEmpty() {
+            match remaining.PopFront() {
+                Some(sort): {
+                    const prefix = if rendered == "" { " ORDER BY " } else { ", " }
+                    const Sort { Field Descending Expression } = sort
+                    const direction = if Descending { " DESC" } else { " ASC" }
+                    const value = match Expression {
+                        Some(expression): self.expression($expression)
+                        None: columnSql(self.dialect, Field)
+                    }
+                    rendered = rendered + prefix + value + direction
+                }
+                None: {}
             }
-            None: {}
         }
+        rendered
     }
-    rendered
+
 }
 
 fn sqlPage(dialect SqlDialect, page Page, hasOrder bool) String {

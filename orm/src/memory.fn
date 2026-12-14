@@ -29,7 +29,7 @@ struct Memory implements Provider {
         &filter Filter,
         page Page
     ) Result<own collections.List<Row>, StoreError> {
-        if filter.HasSubquery() return .Err(.UnsupportedQuery)
+        if filter.HasSqlOnlyPredicate() return .Err(.UnsupportedQuery)
         var kept = collections.NewList<storedRow>()
         var found = collections.NewList<Row>()
         var matched u64 = 0

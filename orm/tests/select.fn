@@ -82,3 +82,41 @@ test "correlated EXISTS keeps parameters ordered across the containing WHERE" {
         "(\"orders\".\"user_id\" = \"users\".\"id\" AND \"total\" > $2)))")
     expect(result.Parameters.Len() == 2)
 }
+
+test "CASE and COALESCE bind projection, predicate and sort values in SQL order" {
+    var projection = Coalesce()
+    projection.Add(.Column(ColumnRef { Table = "users" Column = "nickname" }))
+    projection.Add(.Literal(Value { Kind = .Text Text = "guest" }))
+
+    var priority = Case()
+    priority.When(Where(BooleanCondition(Eq(Field<User, bool> { Column = "active" }, true))),
+        Value { Kind = .Integer Integer = 0 })
+    priority.Else(Value { Kind = .Integer Integer = 1 })
+
+    var query = SelectFrom("users")
+    query.Select(Selection {
+        Field = ColumnRef { Column = "" } Alias = "label" Expression = .Some(.Coalesce($projection))
+    })
+    query.Where(Where(IntegerCondition(Gt(Field<User, i64> { Column = "age" }, 20))))
+    query.OrderBy(Sort { Field = ColumnRef { Column = "" } Expression = .Some(.Case($priority)) })
+    const SqlFragment { Text Parameters } = CompileSelect(.PostgreSQL, $query)
+    expect(Text == "SELECT COALESCE(\"users\".\"nickname\", $1) AS \"label\" FROM \"users\" WHERE \"age\" > $2" +
+        " ORDER BY CASE WHEN \"active\" = $3 THEN $4 ELSE $5 END ASC")
+    expect(Parameters.Len() == 5)
+}
+
+test "MemDoc rejects expression comparisons while SQL copies the expression tree" {
+    var values = Coalesce()
+    values.Add(.Column(ColumnRef { Column = "nickname" }))
+    values.Add(.Literal(Value { Kind = .Text Text = "guest" }))
+    var filter = CompareExpression(.Coalesce($values), .Equal, Value { Kind = .Text Text = "guest" })
+    var memory = NewMemory()
+    expect(match memory.Execute("users", &filter, Page {}) {
+        Ok(rows): false
+        Err(error): match error { UnsupportedQuery: true _: false }
+    })
+    const first = CompileFilter(.SQLServer, filter.Copy())
+    const second = CompileFilter(.SQLServer, $filter)
+    expect(first.Text == "COALESCE([nickname], @p1) = @p2")
+    expect(first.Text == second.Text && second.Parameters.Len() == 2)
+}

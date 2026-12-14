@@ -91,6 +91,11 @@ struct sqlFilterCompiler {
             Member(membership): self.membership($membership)
             Columns(comparison): columnPredicate(self.dialect, comparison)
             Subquery(query): self.subquery($query)
+            Expression(comparison): {
+                const ExpressionComparison { Expression Operator Value } = comparison
+                const left = self.expression($Expression)
+                self.valuePredicate($left, Operator, $Value)
+            }
             Aggregate(expression): {
                 const compiled = aggregateSql(self.dialect, expression.Function, expression.Field)
                 self.valuePredicate($compiled, expression.Operator, expression.Value.Copy())

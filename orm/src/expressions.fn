@@ -1,0 +1,184 @@
+package orm
+
+import std.collections
+import std.text
+
+enum Operand {
+    Column(ColumnRef)
+    Literal(Value)
+}
+
+struct CaseBranch {
+    When own Filter
+    Then Value
+}
+
+struct CaseExpression {
+    branches own collections.List<CaseBranch>
+    fallback Option<Value> = .None
+
+    fn When(&self, $condition own Filter, $value Value) void {
+        self.branches.PushFront(CaseBranch { When = condition Then = value })
+    }
+
+    fn Else(&self, $value Value) void {
+        self.fallback = .Some($value)
+    }
+}
+
+fn Case() CaseExpression {
+    CaseExpression { branches = collections.NewList<CaseBranch>() }
+}
+
+struct CoalesceExpression {
+    arguments own collections.List<Operand>
+
+    fn Add(&self, $argument Operand) void {
+        self.arguments.PushFront($argument)
+    }
+}
+
+fn Coalesce() CoalesceExpression {
+    CoalesceExpression { arguments = collections.NewList<Operand>() }
+}
+
+enum SqlExpression {
+    Case(CaseExpression)
+    Coalesce(CoalesceExpression)
+}
+
+struct ExpressionComparison {
+    Expression SqlExpression
+    Operator Comparison
+    Value Value
+}
+
+fn CompareExpression($expression SqlExpression, operator Comparison, $value Value) own Filter {
+    own Filter {
+        Node = .Expression(ExpressionComparison {
+            Expression = expression Operator = operator Value = value
+        })
+    }
+}
+
+methods sqlFilterCompiler {
+    fn expression(&self, $expression SqlExpression) String {
+        match expression {
+            Case(value): self.caseSql($value)
+            Coalesce(value): self.coalesceSql($value)
+        }
+    }
+
+    fn caseSql(&self, $expression CaseExpression) String {
+        const CaseExpression { branches fallback } = expression
+        var remaining = inSqlOrder($branches)
+        var sql = "CASE"
+        while !remaining.IsEmpty() {
+            match remaining.PopFront() {
+                Some(branch): {
+                    const CaseBranch { When Then } = branch
+                    const predicate = self.compile($When)
+                    const value = self.bind($Then)
+                    sql = sql + " WHEN " + predicate + " THEN " + value
+                }
+                None: {}
+            }
+        }
+        match fallback {
+            Some(value): { sql = sql + " ELSE " + self.bind($value) }
+            None: {}
+        }
+        sql + " END"
+    }
+
+    fn coalesceSql(&self, $expression CoalesceExpression) String {
+        const CoalesceExpression { arguments } = expression
+        var remaining = inSqlOrder($arguments)
+        var sql = "COALESCE("
+        var separator = ""
+        while !remaining.IsEmpty() {
+            match remaining.PopFront() {
+                Some(argument): {
+                    const value = match argument {
+                        Column(field): columnSql(self.dialect, field)
+                        Literal(value): self.bind($value)
+                    }
+                    sql = sql + text.Copy(separator) + value
+                    separator = ", "
+                }
+                None: {}
+            }
+        }
+        sql + ")"
+    }
+}
+
+struct expressionCopy {
+    original SqlExpression
+    copy SqlExpression
+}
+
+fn copyExpression($value SqlExpression) expressionCopy {
+    match value {
+        Case(original): {
+            var expression = original
+            var reversed = collections.NewList<CaseBranch>()
+            var copy = Case()
+            while !expression.branches.IsEmpty() {
+                match expression.branches.PopFront() {
+                    Some(branch): {
+                        reversed.PushFront($branch)
+                    }
+                    None: {}
+                }
+            }
+            while !reversed.IsEmpty() {
+                match reversed.PopFront() {
+                    Some(branch): {
+                        var item = branch
+                        const condition = item.When.Copy()
+                        copy.When($condition, item.Then.Copy())
+                        expression.branches.PushFront($item)
+                    }
+                    None: {}
+                }
+            }
+            const fallback = replace expression.fallback with .None
+            match fallback {
+                Some(defaultValue): {
+                    copy.Else(defaultValue.Copy())
+                    expression.fallback = .Some($defaultValue)
+                }
+                None: {}
+            }
+            expressionCopy { original = .Case($expression) copy = .Case($copy) }
+        }
+        Coalesce(original): {
+            var expression = original
+            var reversed = collections.NewList<Operand>()
+            var copy = Coalesce()
+            while !expression.arguments.IsEmpty() {
+                match expression.arguments.PopFront() {
+                    Some(argument): reversed.PushFront($argument)
+                    None: {}
+                }
+            }
+            while !reversed.IsEmpty() {
+                match reversed.PopFront() {
+                    Some(argument): match argument {
+                        Column(field): {
+                            copy.Add(.Column(copyColumn(field)))
+                            expression.arguments.PushFront(.Column($field))
+                        }
+                        Literal(literal): {
+                            copy.Add(.Literal(literal.Copy()))
+                            expression.arguments.PushFront(.Literal($literal))
+                        }
+                    }
+                    None: {}
+                }
+            }
+            expressionCopy { original = .Coalesce($expression) copy = .Coalesce($copy) }
+        }
+    }
+}

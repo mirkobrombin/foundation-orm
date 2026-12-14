@@ -302,3 +302,11 @@ fn inOrder<T>($items own collections.List<T>) own collections.List<T> {
     }
     result
 }
+
+methods Provider {
+    fn Select(&self, $query orm.SelectQuery) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const table = text.Copy(query.Table)
+        const orm.SqlFragment { Text Parameters } = orm.CompileSelect(.SQLite, $query)
+        self.read(table, Text, $Parameters)
+    }
+}

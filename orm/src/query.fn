@@ -367,6 +367,7 @@ enum FilterNode {
     Member(Membership)
     Columns(ColumnComparison)
     Aggregate(AggregateComparison)
+    Expression(ExpressionComparison)
     Subquery(SubqueryPredicate)
     Pair(FilterPair)
 }
@@ -385,6 +386,10 @@ struct Filter {
             }
             Subquery(query): {
                 self.Node = .Subquery($query)
+                false
+            }
+            Expression(comparison): {
+                self.Node = .Expression($comparison)
                 false
             }
             Aggregate(expression): {
@@ -468,6 +473,15 @@ methods Filter {
                 self.Node = .Subquery($node)
                 copy
             }
+            Expression(comparison): {
+                const ExpressionComparison { Expression Operator Value } = comparison
+                const expressionCopy { original copy } = copyExpression($Expression)
+                const filter = CompareExpression($copy, Operator, Value.Copy())
+                self.Node = .Expression(ExpressionComparison {
+                    Expression = original Operator = Operator Value = Value
+                })
+                filter
+            }
             Aggregate(expression): {
                 const copy = CompareAggregate(
                     expression.Function, copyColumn(expression.Field),
@@ -517,6 +531,14 @@ fn copyValues(&source collections.List<Value>) own collections.List<Value> {
 
 methods Filter {
     fn HasSubquery(&self) bool {
+        self.hasSqlOnlyPredicate(false)
+    }
+
+    fn HasSqlOnlyPredicate(&self) bool {
+        self.hasSqlOnlyPredicate(true)
+    }
+
+    fn hasSqlOnlyPredicate(&self, includeExpressions bool) bool {
         const node = replace self.Node with .All
         match node {
             All: false
@@ -532,6 +554,10 @@ methods Filter {
                 self.Node = .Columns($comparison)
                 false
             }
+            Expression(comparison): {
+                self.Node = .Expression($comparison)
+                includeExpressions
+            }
             Aggregate(expression): {
                 self.Node = .Aggregate($expression)
                 false
@@ -542,7 +568,8 @@ methods Filter {
             }
             Pair(pair): {
                 var operands = pair
-                const found = operands.Left.HasSubquery() || operands.Right.HasSubquery()
+                const found = operands.Left.hasSqlOnlyPredicate(includeExpressions) ||
+                    operands.Right.hasSqlOnlyPredicate(includeExpressions)
                 self.Node = .Pair($operands)
                 found
             }
