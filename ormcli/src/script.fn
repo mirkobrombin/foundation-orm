@@ -1,0 +1,42 @@
+package ormcli
+
+import orm
+import std.io
+import std.text
+
+fn migrationScript(name String, beforePath String, afterPath String) i32 {
+    const dialect = match scriptDialect(name) {
+        Some(value): value
+        None: { return reportError("Unknown SQL dialect " + text.Copy(name) + ".\n") }
+    }
+    const before = orm.ReadSnapshot(beforePath, 16777216) else failure {
+        return reportError("Could not read schema snapshot " + text.Copy(beforePath) + ".\n")
+    }
+    const after = orm.ReadSnapshot(afterPath, 16777216) else failure {
+        return reportError("Could not read schema snapshot " + text.Copy(afterPath) + ".\n")
+    }
+    const plan = orm.PlanSnapshotDiff($before, $after) else failure {
+        return reportError("The snapshots must describe the same table.\n")
+    }
+    const compiled = orm.CompileMigration(dialect, $plan) else failure {
+        return reportError("Could not render the migration for " + text.Copy(name) + ".\n")
+    }
+    var pending = compiled
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(statement): {
+                io.WriteStdoutText(statement + ";\n") else { return 1 }
+            }
+            None: {}
+        }
+    }
+    0
+}
+
+fn scriptDialect(name String) Option<orm.SqlDialect> {
+    if name == "sqlite" return .Some(.SQLite)
+    if name == "postgres" return .Some(.PostgreSQL)
+    if name == "mysql" return .Some(.MySQL)
+    if name == "sqlserver" return .Some(.SQLServer)
+    .None
+}

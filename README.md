@@ -71,6 +71,10 @@ foundationc build ormcli -o orm-bin
 ./orm-bin database check app.db users.json groups.json
 ```
 
+Generate SQL for two snapshots of the same table with
+`./orm-bin migrations script sqlite before.json after.json`. The dialect can
+also be `postgres`, `mysql`, or `sqlserver`.
+
 ## Building
 
 Use Foundation 1.4.14. SQLite builds and tests require `libsqlite3`.
