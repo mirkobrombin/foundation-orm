@@ -1,0 +1,192 @@
+package orm.odbc
+
+import std.bytes
+import std.collections
+import std.text
+
+enum Parameter {
+    Null
+    Text(String)
+    Integer(i64)
+    Float(f64)
+    Boolean(bool)
+    Binary(own bytes.Bytes)
+}
+
+struct binding {
+    data *void
+    indicator *i64
+    sourceType i16
+    targetType i16
+    size usize
+    capacity i64
+
+    fn drop(&self) void {
+        // SAFETY: this value owns both native allocations.
+        unsafe {
+            release(self.data)
+            release(self.indicator)
+        }
+    }
+
+    fn set(self, stmt statement, ordinal u16) Result<void, Error> {
+        // SAFETY: the owner holds data and indicator until the statement is released.
+        unsafe {
+            const status = bindParameter(
+                stmt.handle, ordinal, 1, self.sourceType, self.targetType, self.size, 0,
+                self.data, self.capacity, self.indicator
+            )
+            if !succeeded(status) return .Err(diagnostic(3, stmt.handle, status))
+        }
+        .Ok
+    }
+}
+
+methods Connection {
+    fn CommandWith(
+        &self, sql String, $parameters own collections.List<Parameter>
+    ) Result<i64, Error> {
+        const prepared = self.prepare(sql) else failure { return .Err(failure) }
+        var buffers = collections.NewList<own binding>()
+        prepared.bind($parameters, &buffers) else failure {
+            discard prepared
+            return .Err(failure)
+        }
+        const result = prepared.execute()
+        discard prepared
+        result
+    }
+
+    fn prepare(self, sql String) Result<own statement, Error> {
+        const prepared = self.allocateStatement() else failure { return .Err(failure) }
+        const input = copyText(sql) else failure { return .Err(failure) }
+        // SAFETY: ODBC reads the NUL-terminated command only during preparation.
+        unsafe {
+            const status = prepareNative(prepared.handle, input, -3)
+            release(input)
+            if !succeeded(status) return .Err(diagnostic(3, prepared.handle, status))
+        }
+        .Ok($prepared)
+    }
+}
+
+methods statement {
+    fn bind(
+        self, $parameters own collections.List<Parameter>, &buffers collections.List<own binding>
+    ) Result<void, Error> {
+        var pending = parameters
+        var position u64 = 1
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(parameter): {
+                    const ordinal = u16.From(position) else { return .Err(.InvalidText) }
+                    const prepared = prepareBinding($parameter) else failure { return .Err(failure) }
+                    prepared.set(self, ordinal) else failure {
+                        buffers.PushFront($prepared)
+                        return .Err(failure)
+                    }
+                    buffers.PushFront($prepared)
+                    position += 1
+                }
+                None: {}
+            }
+        }
+        .Ok
+    }
+
+    fn execute(self) Result<i64, Error> {
+        self.run() else failure { return .Err(failure) }
+        self.Affected()
+    }
+
+    fn run(self) Result<void, Error> {
+        // SAFETY: the caller keeps the statement and all buffers alive through execution.
+        unsafe {
+            const status = executePrepared(self.handle)
+            if !succeeded(status) && status != 100 return .Err(diagnostic(3, self.handle, status))
+        }
+        .Ok
+    }
+}
+
+fn prepareBinding($parameter Parameter) Result<own binding, Error> {
+    match parameter {
+        Null: {
+            const storage = bindingStorage(1, -1, 1, 12, 1) else failure { return .Err(failure) }
+            .Ok($storage)
+        }
+        Text(value): {
+            const length = i64.From(text.ByteLen(value)) else { return .Err(.InvalidText) }
+            const size i64 = if length == 0 { 1 } else { length }
+            const storage = bindingStorage(length + 1, length, 1, 12, size) else failure { return .Err(failure) }
+            var buffer = storage
+            const data = bytes.FromText(value)
+            buffer.writeBytes(data, true) else failure { return .Err(failure) }
+            .Ok($buffer)
+        }
+        Binary(value): {
+            const count = value.Len() else { return .Err(.InvalidText) }
+            const length = i64.From(count) else { return .Err(.InvalidText) }
+            const size i64 = if length == 0 { 1 } else { length }
+            const storage = bindingStorage(size, length, -2, -3, size) else failure { return .Err(failure) }
+            var buffer = storage
+            buffer.writeBytes(value, false) else failure { return .Err(failure) }
+            .Ok($buffer)
+        }
+        Integer(value): {
+            const storage = bindingStorage(8, 8, -25, -5, 19) else failure { return .Err(failure) }
+            // SAFETY: malloc aligns the eight-byte data buffer for i64.
+            unsafe { *pointerCast<*i64>(storage.data) = value }
+            .Ok($storage)
+        }
+        Float(value): {
+            const storage = bindingStorage(8, 8, 8, 8, 15) else failure { return .Err(failure) }
+            // SAFETY: malloc aligns the eight-byte data buffer for f64.
+            unsafe { *pointerCast<*f64>(storage.data) = value }
+            .Ok($storage)
+        }
+        Boolean(value): {
+            const storage = bindingStorage(1, 1, -7, -7, 1) else failure { return .Err(failure) }
+            // SAFETY: the one-byte buffer is writable.
+            unsafe { *pointerCast<*u8>(storage.data) = if value { 1 } else { 0 } }
+            .Ok($storage)
+        }
+    }
+}
+
+fn bindingStorage(
+    capacity i64, length i64, sourceType i16, targetType i16, size i64
+) Result<own binding, Error> {
+    const allocationSize = usize.From(capacity) else { return .Err(.Allocation) }
+    const width = usize.From(size) else { return .Err(.Allocation) }
+    // SAFETY: both allocations are transferred into the returned buffer or released on failure.
+    unsafe {
+        const data = allocate(allocationSize)
+        if isNull(data) return .Err(.Allocation)
+        const indicator = pointerCast<*i64>(allocate(sizeOf<i64>()))
+        if isNull(indicator) {
+            release(data)
+            return .Err(.Allocation)
+        }
+        *indicator = length
+        return .Ok(own binding {
+            data = data indicator = indicator sourceType = sourceType targetType = targetType
+            size = width capacity = capacity
+        })
+    }
+}
+
+methods binding {
+    fn writeBytes(&self, data bytes.Bytes, terminated bool) Result<void, Error> {
+        const capacity = u64.From(self.capacity) else { return .Err(.Allocation) }
+        // SAFETY: the buffer capacity is recorded at allocation time.
+        unsafe {
+            const pointer = pointerCast<*u8>(self.data)
+            data.CopyToRaw(pointer, capacity) else { return .Err(.InvalidText) }
+            if terminated {
+                *(pointer + usize.From(capacity - 1)) = 0
+            }
+        }
+        .Ok
+    }
+}

@@ -3,7 +3,7 @@ package orm.odbc
 test "ODBC opens SQLite and executes statements while retaining diagnostic state" {
     const opened = Open("Driver=SQLite3;Database=:memory:") else { panic("cannot open the SQLite ODBC fixture") }
     var connection = opened
-    connection.Command("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)") else {
+    const created = connection.Command("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)") else {
         panic("cannot create the ODBC fixture")
     }
     const inserted = connection.Command("INSERT INTO items VALUES (1, 'sample'), (2, 'second')") else {

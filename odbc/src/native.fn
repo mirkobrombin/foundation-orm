@@ -18,3 +18,10 @@ extern c fn readDiagnostic(
     kind i16, handle *void, record i16, state *u8, nativeCode *i32, message *u8,
     capacity i16, length *i16
 ) i16 as SQLGetDiagRec
+
+extern c fn prepareNative(statement *void, sql *const u8, length i32) i16 as SQLPrepare
+extern c fn executePrepared(statement *void) i16 as SQLExecute
+extern c fn bindParameter(
+    statement *void, ordinal u16, direction i16, sourceType i16, targetType i16,
+    size usize, scale i16, data *void, capacity i64, indicator *i64
+) i16 as SQLBindParameter

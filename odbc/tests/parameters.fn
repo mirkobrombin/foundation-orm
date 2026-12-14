@@ -1,0 +1,34 @@
+package orm.odbc
+
+import std.bytes
+import std.collections
+
+test "ODBC prepared commands bind text, exact integers, floating point, binaries and null" {
+    const opened = Open("Driver=SQLite3;Database=:memory:") else { panic("cannot open the SQLite ODBC fixture") }
+    var connection = opened
+    const schema = "CREATE TABLE parameters (label TEXT CHECK (label = 'a''b'), " +
+        "value INTEGER CHECK (value = 9007199254740993), score REAL CHECK (score = -2.5), " +
+        "active INTEGER CHECK (active = 1), payload BLOB CHECK (payload = X'00FF'), " +
+        "optional TEXT CHECK (optional IS NULL))"
+    const created = connection.Command(schema) else { panic("cannot create the parameter fixture") }
+    const raw = bytes.DecodeBase64("AP8=") else { panic("invalid binary fixture") }
+    var parameters = collections.NewList<Parameter>()
+    parameters.PushFront(.Null)
+    parameters.PushFront(.Binary($raw))
+    parameters.PushFront(.Boolean(true))
+    parameters.PushFront(.Float(-2.5))
+    parameters.PushFront(.Integer(9007199254740993))
+    parameters.PushFront(.Text("a'b"))
+    const count = connection.CommandWith("INSERT INTO parameters VALUES (?, ?, ?, ?, ?, ?)", $parameters) else {
+        panic("cannot bind ODBC parameters")
+    }
+    expect(count == 1)
+    var broken = collections.NewList<Parameter>()
+    broken.PushFront(.Text("mismatch"))
+    expect(match connection.CommandWith("UPDATE parameters SET label = ?", $broken) {
+        Ok(count): false
+        Err(error): match error { Driver(diagnostic): diagnostic.State != "" _: false }
+    })
+    const removed = connection.Command("DELETE FROM parameters") else { panic("cannot reuse ODBC connection") }
+    expect(removed == 1)
+}
