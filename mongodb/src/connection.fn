@@ -65,17 +65,36 @@ struct Client {
     }
 
     fn update(&self, database String, table String, filter String, patch String, session *void) Result<void, Error> {
+        self.updateMatching(database, table, filter, patch, session, false)
+    }
+
+    fn updateMatching(
+        &self, database String, table String, filter String, patch String, session *void, many bool
+    ) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const predicate = parseDocument(filter) else failure { return .Err(failure) }
         const changes = parseDocument(patch) else failure { return .Err(failure) }
         const options = sessionOptions("{}", session) else failure { return .Err(failure) }
         // SAFETY: the native BSON owners stay alive through this synchronous write.
         unsafe {
-            if !updateDocument(
-                collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), null<*void>()
-            ) {
-                return .Err(.WriteFailed)
+            const written = if many {
+                updateDocuments(collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), null<*void>())
+            } else {
+                updateDocument(collection.handle, predicate.handle, changes.handle, options.handle, null<*void>(), null<*void>())
             }
+            if !written return .Err(.WriteFailed)
+        }
+        .Ok
+    }
+
+    fn command(&self, database String, source String) Result<void, Error> {
+        const command = parseDocument(source) else failure { return .Err(failure) }
+        const name = copyText(database) else failure { return .Err(failure) }
+        // SAFETY: the command and database string stay live during the synchronous call.
+        unsafe {
+            const success = simpleCommand(self.handle, name, command.handle, null<*const void>(), null<*void>(), null<*void>())
+            release(name)
+            if !success return .Err(.WriteFailed)
         }
         .Ok
     }

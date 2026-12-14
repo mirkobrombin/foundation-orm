@@ -1,0 +1,70 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.format
+import std.json
+import std.text
+
+methods Provider {
+    fn backfillField(&self, collection String, field String, $value json.Value) Result<void, orm.StoreError> {
+        const missing = mongoObject("$exists", .Bool(false)) else failure { return .Err(failure) }
+        const filter = mongoObject(field, $missing) else failure { return .Err(failure) }
+        self.updateDocumentFields(collection, $filter, "$set", field, $value)
+    }
+
+    fn renameField(&self, collection String, from String, to String) Result<void, orm.StoreError> {
+        self.updateDocumentFields(collection, .Object(json.NewObject()), "$rename", from, .Text(text.Copy(to)))
+    }
+
+    fn updateDocumentFields(
+        &self, collection String, $filter json.Value, operation String, field String, $value json.Value
+    ) Result<void, orm.StoreError> {
+        const operand = mongoObject(field, $value) else failure { return .Err(failure) }
+        const patch = mongoObject(operation, $operand) else failure { return .Err(failure) }
+        const filterText = renderDocument($filter) else failure { return .Err(failure) }
+        const patchText = renderDocument($patch) else failure { return .Err(failure) }
+        // SAFETY: these commands use an implicit driver session, like the Go document migration executor.
+        unsafe {
+            self.client.updateMatching(self.database, collection, filterText, patchText, null<*void>(), true) else failure {
+                return .Err(storeError(failure))
+            }
+        }
+        .Ok
+    }
+
+    fn createDocumentIndex(
+        &self, collection String, name String, unique bool, $keys own collections.List<orm.DocumentIndexKey>
+    ) Result<void, orm.StoreError> {
+        const target = renderDocument(.Text(text.Copy(collection))) else failure { return .Err(failure) }
+        const index = renderDocument(.Text(text.Copy(name))) else failure { return .Err(failure) }
+        var pending = keys
+        var order = "{"
+        var separator = ""
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(key): {
+                    const encoded = renderDocument(.Text(text.Copy(key.Field))) else failure { return .Err(failure) }
+                    order = order + text.Copy(separator) + encoded + ":" + format.I64(key.Direction)
+                    separator = ","
+                }
+                None: {}
+            }
+        }
+        const flag = if unique { "true" } else { "false" }
+        const command = "{\"createIndexes\":" + target + ",\"indexes\":[{\"key\":" + order +
+            "},\"name\":" + index + ",\"unique\":" + flag + "}]}"
+        self.runDocumentCommand(command)
+    }
+
+    fn dropDocumentIndex(&self, collection String, name String) Result<void, orm.StoreError> {
+        const target = renderDocument(.Text(text.Copy(collection))) else failure { return .Err(failure) }
+        const index = renderDocument(.Text(text.Copy(name))) else failure { return .Err(failure) }
+        self.runDocumentCommand("{\"dropIndexes\":" + target + ",\"index\":" + index + "}")
+    }
+
+    fn runDocumentCommand(&self, command String) Result<void, orm.StoreError> {
+        self.client.command(self.database, command) else failure { return .Err(storeError(failure)) }
+        .Ok
+    }
+}

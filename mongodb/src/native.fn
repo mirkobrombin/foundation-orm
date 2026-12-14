@@ -26,6 +26,12 @@ extern c fn releaseBsonMemory(data *void) void as bson_free
 extern c fn updateDocument(
     collection *void, filter *const void, update *const void, options *const void, reply *void, errors *void
 ) bool as mongoc_collection_update_one
+extern c fn updateDocuments(
+    collection *void, filter *const void, update *const void, options *const void, reply *void, errors *void
+) bool as mongoc_collection_update_many
+extern c fn simpleCommand(
+    client *void, database *const u8, command *const void, preference *const void, reply *void, errors *void
+) bool as mongoc_client_command_simple
 extern c fn deleteDocument(
     collection *void, filter *const void, options *const void, reply *void, errors *void
 ) bool as mongoc_collection_delete_one

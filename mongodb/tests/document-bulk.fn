@@ -1,0 +1,45 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.text
+
+test "MongoDB migration commands backfill missing fields and manage unique indexes" {
+    var provider = fixtureProvider()
+    provider.client.Insert("orm", "migration_docs", "{\"_id\":1,\"old\":\"a\",\"state\":null}") else {
+        panic("cannot insert the first document migration fixture")
+    }
+    provider.client.Insert("orm", "migration_docs", "{\"_id\":2,\"old\":\"b\"}") else {
+        panic("cannot insert the second document migration fixture")
+    }
+    provider.backfillField("migration_docs", "state", .Text("missing")) else { panic("cannot backfill documents") }
+    provider.renameField("migration_docs", "old", "label") else { panic("cannot rename a document field") }
+    checkMigratedDocument(&provider, 1, "a", orm.Value { Kind = .Null })
+    checkMigratedDocument(&provider, 2, "b", orm.Value { Kind = .Text Text = "missing" })
+    var keys = collections.NewList<orm.DocumentIndexKey>()
+    keys.PushFront(orm.DocumentIndexKey { Field = "label" Direction = 1 })
+    provider.createDocumentIndex("migration_docs", "unique_label", true, $keys) else {
+        panic("cannot create document index")
+    }
+    const duplicate = "{\"_id\":3,\"label\":\"b\"}"
+    expect(match provider.client.Insert("orm", "migration_docs", duplicate) {
+        Ok: false
+        Err(error): match error { WriteFailed: true _: false }
+    })
+    provider.dropDocumentIndex("migration_docs", "unique_label") else { panic("cannot drop document index") }
+    provider.client.Insert("orm", "migration_docs", duplicate) else { panic("dropped index still prevents inserts") }
+}
+
+fn checkMigratedDocument(&provider Provider, id i64, label String, state orm.Value) void {
+    const selected = provider.Find("migration_docs", orm.Value { Kind = .Integer Integer = id }) else {
+        panic("cannot find migrated document")
+    }
+    const row = match selected {
+        Some(value): value
+        None: { panic("migrated document missing") }
+    }
+    var found = row
+    checkMongoValue(&found, "label", orm.Value { Kind = .Text Text = text.Copy(label) })
+    checkMongoValue(&found, "state", state)
+    expect(match found.Get("old") { None: true Some(value): false })
+}
