@@ -1,0 +1,31 @@
+package orm.mongodb
+
+import orm
+import std.collections
+import std.text
+
+fn orderedSort($sorts own collections.List<orm.Sort>, key keyMapping) Result<String, orm.StoreError> {
+    var pending = sorts
+    var output = text.NewBuilder()
+    const opened = output.Write("{") else { return .Err(.UnsupportedValue) }
+    var separator = ""
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(sort): {
+                const orm.Sort { Field Descending Expression Distance } = sort
+                match Expression { Some(value): { return .Err(.UnsupportedQuery) } None: {} }
+                match Distance { Some(value): { return .Err(.UnsupportedQuery) } None: {} }
+                if Field.Table != "" return .Err(.UnsupportedQuery)
+                const field = mongoField(Field.Column, key) else failure { return .Err(failure) }
+                const name = renderDocument(.Text($field)) else failure { return .Err(failure) }
+                const direction = if Descending { ":-1" } else { ":1" }
+                const written = output.Write(text.Copy(separator) + name + direction) else { return .Err(.UnsupportedValue) }
+                separator = ","
+            }
+            None: {}
+        }
+    }
+    const closed = output.Write("}") else { return .Err(.UnsupportedValue) }
+    const result = output.Finish() else { return .Err(.UnsupportedValue) }
+    .Ok($result)
+}

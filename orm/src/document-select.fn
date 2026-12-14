@@ -1,0 +1,21 @@
+package orm
+
+import std.collections
+
+struct DocumentSelect {
+    Table String
+    Page Page
+    Filter own Filter
+    Sorts own collections.List<Sort>
+}
+
+// Exposes the parts of a query common to document stores.
+fn TakeDocumentSelect($query SelectQuery) Result<DocumentSelect, StoreError> {
+    const SelectQuery { Table Distinct Page columns joins groups sorts sets where having } = query
+    if Distinct || !columns.IsEmpty() || !joins.IsEmpty() || !groups.IsEmpty() || !sets.IsEmpty() {
+        return .Err(.UnsupportedQuery)
+    }
+    match having { Some(filter): { return .Err(.UnsupportedQuery) } None: {} }
+    const filter = match where { Some(condition): condition None: All() }
+    .Ok(DocumentSelect { Table = Table Page = Page Filter = filter Sorts = inSqlOrder($sorts) })
+}

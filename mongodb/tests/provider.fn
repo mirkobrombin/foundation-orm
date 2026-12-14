@@ -96,3 +96,32 @@ test "MongoDB provider scopes generated IDs and transactions to the client" {
     const committed = reader.Find("session_items", original.Copy()) else { panic("cannot check commit") }
     match committed { None: {} Some(_): { panic("commit did not delete the original row") } }
 }
+
+test "MongoDB Select keeps declared sort precedence before applying pagination" {
+    var provider = fixtureProvider()
+    insertSortRow(&provider, 1, 0, 9)
+    insertSortRow(&provider, 2, 0, 5)
+    insertSortRow(&provider, 3, 1, 8)
+    var query = orm.SelectFrom("sort_items")
+    query.OrderBy(orm.Sort { Field = orm.ColumnRef { Column = "z" } })
+    query.OrderBy(orm.Sort { Field = orm.ColumnRef { Column = "a" } Descending = true })
+    query.Page = orm.Page { Offset = 1 Limit = 1 }
+    const fetched = provider.Select($query) else { panic("cannot sort MongoDB rows") }
+    var rows = fetched
+    const row = match rows.PopFront() {
+        Some(value): value
+        None: { panic("MongoDB sort returned no rows") }
+    }
+    var fields = row
+    checkMongoValue(&fields, "id", orm.Value { Kind = .Integer Integer = 2 })
+    expect(rows.IsEmpty())
+}
+
+fn insertSortRow(&provider Provider, id i64, z i64, a i64) void {
+    var row = orm.NewRow()
+    row.Set("z", orm.Value { Kind = .Integer Integer = z })
+    row.Set("a", orm.Value { Kind = .Integer Integer = a })
+    provider.Insert("sort_items", orm.Value { Kind = .Integer Integer = id }, $row) else {
+        panic("cannot seed MongoDB sort fixture")
+    }
+}

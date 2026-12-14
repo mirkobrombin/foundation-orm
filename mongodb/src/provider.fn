@@ -6,7 +6,7 @@ import std.format
 import std.json
 import std.text
 
-struct Provider implements orm.Provider {
+struct Provider implements orm.Provider, orm.SelectReader {
     client own Client
     database String
     keys orm.Row
@@ -26,13 +26,24 @@ struct Provider implements orm.Provider {
     ) Result<own collections.List<orm.Row>, orm.StoreError> {
         const key = self.keyFor(table)
         const predicate = documentFilter(filter.Copy(), key) else failure { return .Err(failure) }
-        self.read(table, $predicate, page, key)
+        const options = findOptions(page, "{}")
+        self.read(table, $predicate, options, key)
+    }
+
+    fn Select(&self, $query orm.SelectQuery) Result<own collections.List<orm.Row>, orm.StoreError> {
+        const shape = orm.TakeDocumentSelect($query) else failure { return .Err(failure) }
+        const orm.DocumentSelect { Table Page Filter Sorts } = shape
+        const key = self.keyFor(Table)
+        const predicate = documentFilter($Filter, key) else failure { return .Err(failure) }
+        const projected = orderedSort($Sorts, key) else failure { return .Err(failure) }
+        const options = findOptions(Page, projected)
+        self.read(Table, $predicate, options, key)
     }
 
     fn Find(&self, table String, $id orm.Value) Result<Option<orm.Row>, orm.StoreError> {
         const key = self.keyFor(table)
         const selector = keyFilter(id, key) else failure { return .Err(failure) }
-        const found = self.read(table, $selector, orm.Page { Limit = 1 }, key) else failure { return .Err(failure) }
+        const found = self.read(table, $selector, "{\"limit\":1}", key) else failure { return .Err(failure) }
         var rows = found
         .Ok(rows.PopFront())
     }
@@ -119,10 +130,9 @@ methods Provider {
     }
 
     fn read(
-        &self, table String, $predicate json.Value, page orm.Page, key keyMapping
+        &self, table String, $predicate json.Value, options String, key keyMapping
     ) Result<own collections.List<orm.Row>, orm.StoreError> {
         const filter = renderDocument($predicate) else failure { return .Err(failure) }
-        const options = findOptions(page) else failure { return .Err(failure) }
         const session = self.sessionPointer()
         var rows = collections.NewList<orm.Row>()
         var decoding Option<orm.StoreError> = .None
@@ -186,15 +196,11 @@ fn keyFilter(id orm.Value, key keyMapping) Result<json.Value, orm.StoreError> {
     mongoObject("_id", $predicate)
 }
 
-fn findOptions(page orm.Page) Result<String, orm.StoreError> {
-    var options = json.NewObject()
-    if page.Limit > 0 {
-        setField(&options, "limit", .Number(format.U64(page.Limit))) else failure { return .Err(failure) }
-    }
-    if page.Offset > 0 {
-        setField(&options, "skip", .Number(format.U64(page.Offset))) else failure { return .Err(failure) }
-    }
-    renderDocument(.Object($options))
+fn findOptions(page orm.Page, sort String) String {
+    var options = "{\"sort\":" + text.Copy(sort)
+    if page.Limit > 0 { options = options + ",\"limit\":" + format.U64(page.Limit) }
+    if page.Offset > 0 { options = options + ",\"skip\":" + format.U64(page.Offset) }
+    options + "}"
 }
 
 fn documentOrder<T>($values own collections.List<T>) own collections.List<T> {
