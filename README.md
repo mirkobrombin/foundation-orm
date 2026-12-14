@@ -106,6 +106,18 @@ database, or render the operations without opening a database:
 For PostgreSQL and SQL Server, add `--idempotent` before `--files` to include
 history guards in the generated SQL.
 
+Seed SQLite from a directory of saved model snapshots and a directory of
+JSON row arrays. Name seed files after their stored table, such as
+`items.json`.
+
+```sh
+./orm-bin database seed app.db model-snapshots seeds
+```
+
+The command updates rows by primary key and saves the keys it manages in
+`seeds/.seed_snapshot.json`. Removing a seed file removes its previously
+seeded rows on the next run.
+
 ## Building
 
 Use Foundation 1.4.14. SQLite builds and tests require `libsqlite3`.

@@ -19,18 +19,21 @@ struct SeedSnapshot {
 }
 
 fn DecodeSeedSnapshot(source String) Result<SeedSnapshot, SeedFileError> {
+    if source == "" return .Ok(SeedSnapshot { Tables = json.NewObject() })
     const parsed = json.Parse(source) else failure { return .Err(.Parse($failure)) }
     const root = match parsed {
         Object(fields): fields
+        Null: { return .Ok(SeedSnapshot { Tables = json.NewObject() }) }
         _: { return .Err(.InvalidRows) }
     }
     var fields = root
     match fields.Take("tables") {
         Some(data): match data {
             Object(tables): .Ok(SeedSnapshot { Tables = tables })
+            Null: .Ok(SeedSnapshot { Tables = json.NewObject() })
             _: .Err(.InvalidRows)
         }
-        None: .Err(.InvalidRows)
+        None: .Ok(SeedSnapshot { Tables = json.NewObject() })
     }
 }
 

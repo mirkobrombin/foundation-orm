@@ -74,3 +74,10 @@ test "seed ownership snapshots preserve the Go table shape and typed keys" {
     const consumed = next.TakeKeys(&schema) else { panic("cannot pick absent keys") }
     expect(consumed.IsEmpty())
 }
+
+test "empty and null Go seed snapshots represent no previous keys" {
+    const empty = DecodeSeedSnapshot("") else { panic("cannot read empty snapshot") }
+    const omitted = DecodeSeedSnapshot("{}") else { panic("cannot read omitted tables") }
+    const nullable = DecodeSeedSnapshot("{\"tables\":null}") else { panic("cannot read null tables") }
+    expect(empty.Tables.Len() == 0 && omitted.Tables.Len() == 0 && nullable.Tables.Len() == 0)
+}

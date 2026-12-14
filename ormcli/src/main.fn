@@ -11,6 +11,7 @@ fn main(args [String]) i32 {
     const usage = "Usage: orm database check <database> <snapshot> [snapshot ...]\n" +
         "       orm database update <database> <id> <from-snapshot> <to-snapshot>\n" +
         "       orm database update <database> --files <migration> [migration ...]\n" +
+        "       orm database seed <database> <model-snapshots-directory> <seeds-directory>\n" +
         "       orm migrations add <id> <from-snapshot> <to-snapshot> <output>\n" +
         "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n" +
         "       orm migrations script <dialect> [--idempotent] --files <migration> [migration ...]\n" +
@@ -21,6 +22,9 @@ fn main(args [String]) i32 {
     }
     if len(args) >= 4 && args[0] == "database" && args[1] == "check" {
         return checkDatabase(args)
+    }
+    if len(args) == 5 && args[0] == "database" && args[1] == "seed" {
+        return seedDatabase(args[2], args[3], args[4])
     }
     if len(args) >= 3 && args[0] == "migrations" && args[1] == "list" {
         return listMigrations(args)

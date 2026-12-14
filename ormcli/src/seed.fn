@@ -1,0 +1,172 @@
+package ormcli
+
+import orm
+import std.collections
+import std.fs
+import std.io
+import std.path
+import std.text
+
+fn seedDatabase(database String, modelsDirectory String, seedsDirectory String) i32 {
+    if database == "" || modelsDirectory == "" || seedsDirectory == "" {
+        return reportError("A database path and model and seed directories are required.\n")
+    }
+    const exists = fs.Exists(seedsDirectory) else failure {
+        return reportError("Could not check the seed directory.\n")
+    }
+    if !exists return 0
+    const historyPath = path.Join(seedsDirectory, ".seed_snapshot.json")
+    const previous = orm.ReadSeedSnapshot(historyPath, 16777216) else failure {
+        return reportError("Could not read the previous seed snapshot.\n")
+    }
+    var history = previous
+    var active = orm.NewRow()
+    const plan = loadSeedTables(modelsDirectory, seedsDirectory, &history, &active) else message {
+        return reportError(message)
+    }
+    if plan.IsEmpty() {
+        if history.Tables.Len() > 0 {
+            orm.WriteSeedSnapshot(historyPath, collections.NewList<orm.SeedState>(), 16777216) else {
+                return reportError("Could not write the seed snapshot.\n")
+            }
+        }
+        return 0
+    }
+
+    const opened = openMigrationDatabase(database) else message { return reportError(message) }
+    var provider = opened
+    const applied = orm.ReconcileSeeds(&provider, $plan) else failure {
+        return reportError("Could not reconcile the SQLite seed tables.\n")
+    }
+    orm.WriteSeedSnapshot(historyPath, activeSeedStates($applied, &active), 16777216) else {
+        return reportError("Seed changes were committed. Could not write the seed snapshot.\n")
+    }
+    io.WriteStdoutText("Seeded SQLite database.\n") else { return 1 }
+    0
+}
+
+fn loadSeedTables(
+    modelsDirectory String, seedsDirectory String, &history orm.SeedSnapshot, &active orm.Row
+) Result<own collections.List<orm.SeedTable>, String> {
+    const modelFiles = seedJsonFiles(modelsDirectory) else message { return .Err(message) }
+    const seedFiles = seedJsonFiles(seedsDirectory) else message { return .Err(message) }
+    var names = seedFiles
+    var sources = orm.NewRow()
+    while !names.IsEmpty() {
+        match names.PopFront() {
+            Some(name): {
+                const source = path.Join(seedsDirectory, name)
+                sources.Set($name, orm.Value { Kind = .Text Text = source })
+            }
+            None: {}
+        }
+    }
+
+    var seen = orm.NewRow()
+    var models = modelFiles
+    var plans = collections.NewList<orm.SeedTable>()
+    while !models.IsEmpty() {
+        match models.PopFront() {
+            Some(name): {
+                const source = path.Join(modelsDirectory, name)
+                const loaded = orm.ReadSnapshot(source, 16777216) else failure {
+                    return .Err("Could not read model snapshot " + source + ".\n")
+                }
+                var model = loaded
+                const table = text.Copy(model.Table)
+                match seen.Get(table) {
+                    Some(value): { return .Err("Duplicate model snapshot for " + table + ".\n") }
+                    None: seen.Set(text.Copy(table), orm.Value { Kind = .Null })
+                }
+                const previous = history.TakeKeys(&model) else failure {
+                    return .Err("Could not read previous seed keys for " + table + ".\n")
+                }
+                const file = table + ".json"
+                const desired = match sources.Get(file) {
+                    Some(seedSource): {
+                        const decoded = orm.ReadSeedRows(seedSource.Text, &model, 16777216) else failure {
+                            return .Err("Could not read seed rows in " + text.Copy(seedSource.Text) + ".\n")
+                        }
+                        sources.Set(text.Copy(file), orm.Value { Kind = .Null })
+                        active.Set(text.Copy(model.Table), orm.Value { Kind = .Null })
+                        decoded
+                    }
+                    None: {
+                        if previous.IsEmpty() continue
+                        collections.NewList<orm.Row>()
+                    }
+                }
+                plans.PushFront(orm.SeedTable { Model = model Rows = desired PreviousKeys = previous })
+            }
+            None: {}
+        }
+    }
+    var unmatched = orm.TakeCells($sources)
+    while !unmatched.IsEmpty() {
+        match unmatched.PopFront() {
+            Some(cell): {
+                match cell.Value.Kind {
+                    Text: { return .Err("Seed file " + text.Copy(cell.Column) + " has no model snapshot.\n") }
+                    _: {}
+                }
+            }
+            None: {}
+        }
+    }
+    var ordered = collections.NewList<orm.SeedTable>()
+    while !plans.IsEmpty() {
+        match plans.PopFront() {
+            Some(plan): ordered.PushFront($plan)
+            None: {}
+        }
+    }
+    .Ok($ordered)
+}
+
+fn seedJsonFiles(directory String) Result<own collections.List<String>, String> {
+    const opened = fs.OpenDir(directory) else failure {
+        return .Err("Could not open directory " + text.Copy(directory) + ".\n")
+    }
+    var entries = opened
+    var files = collections.NewList<String>()
+    var reading = true
+    while reading {
+        const next = entries.Next() else failure {
+            return .Err("Could not read directory " + text.Copy(directory) + ".\n")
+        }
+        match next {
+            Some(name): {
+                if name != ".seed_snapshot.json" && path.Extension(name) == ".json" {
+                    const candidate = path.Join(directory, name)
+                    const folder = fs.IsDirectory(candidate) else failure {
+                        return .Err("Could not check " + candidate + ".\n")
+                    }
+                    if !folder {
+                        files.PushFront($name)
+                    }
+                }
+            }
+            None: { reading = false }
+        }
+    }
+    .Ok(collections.Sort<String>($files, text.Compare))
+}
+
+fn activeSeedStates(
+    $states own collections.List<orm.SeedState>, &active orm.Row
+) own collections.List<orm.SeedState> {
+    var pending = states
+    var expected = collections.NewList<orm.SeedState>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(state): {
+                match active.Get(state.Table) {
+                    Some(value): expected.PushFront($state)
+                    None: {}
+                }
+            }
+            None: {}
+        }
+    }
+    expected
+}
