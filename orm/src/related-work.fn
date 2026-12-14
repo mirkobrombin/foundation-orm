@@ -1,0 +1,92 @@
+package orm
+
+import std.collections
+import std.format
+import std.text
+
+// Links a newly added row to another work item's primary key.
+struct WorkLink {
+    Parent usize
+    Child usize
+    ForeignKey String
+}
+
+fn relatedWorkOrder(&items [WorkItem], links [WorkLink]) Result<own collections.List<usize>, StoreError> {
+    var linked = NewRow()
+    var index usize = 0
+    while index < len(links) {
+        const parent = links[index].Parent
+        const child = links[index].Child
+        if parent >= len(items) || child >= len(items) || links[index].ForeignKey == "" return .Err(.InvalidWorkLink)
+        if !isAdded(items[child].Entry.state) return .Err(.InvalidWorkLink)
+        match items[parent].Entry.state {
+            Deleted: { return .Err(.InvalidWorkLink) }
+            Detached: { return .Err(.InvalidWorkLink) }
+            _: {}
+        }
+        const column = format.Usize(child) + ":" + text.Copy(links[index].ForeignKey)
+        match linked.Get(column) {
+            Some(value): { return .Err(.InvalidWorkLink) }
+            None: linked.Set($column, Value { Kind = .Null })
+        }
+        index += 1
+    }
+
+    var order = collections.NewList<usize>()
+    var chosen = NewRow()
+    var count usize = 0
+    while count < len(items) {
+        const before = count
+        index = 0
+        while index < len(items) {
+            const key = format.Usize(index)
+            if !scheduledWork(&chosen, key) && workDependenciesReady(index, links, &chosen) {
+                chosen.Set($key, Value { Kind = .Null })
+                order.PushFront(index)
+                count += 1
+            }
+            index += 1
+        }
+        if count == before return .Err(.CyclicWorkLinks)
+    }
+    .Ok(inSqlOrder($order))
+}
+
+fn scheduledWork(&chosen Row, key String) bool {
+    match chosen.Get(key) { Some(value): true None: false }
+}
+
+fn workDependenciesReady(child usize, links [WorkLink], &chosen Row) bool {
+    var index usize = 0
+    while index < len(links) {
+        if links[index].Child == child && !scheduledWork(&chosen, format.Usize(links[index].Parent)) return false
+        index += 1
+    }
+    true
+}
+
+fn linkedValues(
+    items [WorkItem], index usize, links [WorkLink], &generated Row
+) Result<Row, StoreError> {
+    var fields = NewRow()
+    var position usize = 0
+    while position < len(links) {
+        if links[position].Child == index {
+            const parent = links[position].Parent
+            const key = match generated.Get(format.Usize(parent)) {
+                Some(value): value
+                None: items[parent].Entry.Key.Copy()
+            }
+            match key.Kind {
+                Null: { return .Err(.MissingKey) }
+                _: fields.Set(text.Copy(links[position].ForeignKey), $key)
+            }
+        }
+        position += 1
+    }
+    .Ok($fields)
+}
+
+fn isAdded(state EntityState) bool {
+    match state { Added: true _: false }
+}

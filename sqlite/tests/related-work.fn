@@ -1,0 +1,59 @@
+package orm.sqlite
+
+import orm
+
+test "related work inserts generated parents first and publishes keys only after commit" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open related work fixture") }
+    var provider = opened
+    provider.Schema("PRAGMA foreign_keys = ON") else { panic("cannot enable foreign keys") }
+    provider.Schema("CREATE TABLE teams (id INTEGER PRIMARY KEY AUTOINCREMENT)") else { panic("cannot create teams") }
+    provider.Schema("CREATE TABLE members (id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES teams(id), " +
+        "label TEXT NOT NULL)") else { panic("cannot create members") }
+    const teams = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    const members = [
+        orm.ColumnDef { Name = "team_id" Type = .Integer },
+        orm.ColumnDef { Name = "label" Type = .Text }
+    ]
+    var work = [
+        orm.Track("members", members, orm.Add(orm.Value { Kind = .Integer Integer = 8 }, orm.NewRow())),
+        orm.Track("teams", teams, orm.AddGenerated("id", orm.NewRow()))
+    ]
+    const links = [orm.WorkLink { Parent = 1 Child = 0 ForeignKey = "team_id" }]
+    expect(match orm.SaveRelated(&provider, &work, links) { Ok: false Err(error): true })
+    expect(match work[1].Entry.Key.Kind { Null: true _: false })
+    expect(match work[0].Entry.Entity.Get("team_id") { None: true Some(value): false })
+    const absent = provider.Find("teams", orm.Value { Kind = .Integer Integer = 1 }) else {
+        panic("cannot check related transaction rollback")
+    }
+    expect(match absent { None: true Some(row): false })
+
+    work[0].Entry.Entity.Set("label", orm.Value { Kind = .Text Text = "example" })
+    orm.SaveRelated(&provider, &work, links) else { panic("cannot save related work") }
+    expect(work[1].Entry.Key.Integer == 1)
+    expect(match work[0].Entry.Entity.Get("team_id") { Some(value): value.Integer == 1 None: false })
+    const saved = provider.Find("members", orm.Value { Kind = .Integer Integer = 8 }) else {
+        panic("cannot read related member")
+    }
+    var member = match saved { Some(row): row None: { panic("related member missing") } }
+    expect(match member.Get("team_id") { Some(value): value.Integer == 1 None: false })
+}
+
+test "related work rejects cycles before opening a transaction" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open cyclic work fixture") }
+    var provider = opened
+    const columns = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true }]
+    var work = [
+        orm.Track("first", columns, orm.AddGenerated("id", orm.NewRow())),
+        orm.Track("second", columns, orm.AddGenerated("id", orm.NewRow()))
+    ]
+    const links = [
+        orm.WorkLink { Parent = 0 Child = 1 ForeignKey = "first_id" },
+        orm.WorkLink { Parent = 1 Child = 0 ForeignKey = "second_id" }
+    ]
+    provider.Begin() else { panic("cannot open prerequisite transaction") }
+    expect(match orm.SaveRelated(&provider, &work, links) {
+        Ok: false
+        Err(error): match error { CyclicWorkLinks: true _: false }
+    })
+    provider.Rollback() else { panic("cycle closed the existing transaction") }
+}

@@ -1,6 +1,7 @@
 package orm
 
 import std.collections
+import std.format
 import std.text
 
 struct WorkItem {
@@ -36,23 +37,45 @@ fn Track($table String, columns [ColumnDef], $entry Entry) WorkItem {
 
 // Saves work for all models together. The caller chooses the order for related writes.
 fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
-    var prepared = collections.NewList<acceptedWrite>()
+    const links [0]WorkLink = []
+    saveWorkInOrder(&provider, &items, links, collections.NewList<usize>())
+}
+
+// Orders new related records and publishes propagated keys only after commit.
+fn SaveRelated(&provider Provider, &items [WorkItem], links [WorkLink]) Result<void, StoreError> {
+    const ordered = relatedWorkOrder(&items, links) else failure { return .Err(failure) }
+    saveWorkInOrder(&provider, &items, links, $ordered)
+}
+
+fn saveWorkInOrder(
+    &provider Provider, &items [WorkItem], links [WorkLink], $order own collections.List<usize>
+) Result<void, StoreError> {
+    var prepared = collections.NewList<acceptedWork>()
+    var generated = NewRow()
+    var pending = order
     var started = false
-    var index usize = 0
-    while index < len(items) {
+    var position usize = 0
+    while position < len(items) {
+        const index = match pending.PopFront() { Some(found): found None: position }
         const patch = items[index].patch()
         if pendingWork(items[index].Entry.state, patch) {
             if !started {
                 provider.Begin() else failure { return .Err(failure) }
                 started = true
             }
-            const result = writeWork(&items[index], &provider, $patch) else failure {
+            const related = linkedValues(items, index, links, &generated) else failure {
                 discard provider.Rollback()
                 return .Err(failure)
             }
-            prepared.PushFront(acceptedWrite { index = index effect = result })
+            var linked = related
+            const result = writeWork(&items[index], &provider, $patch, &linked) else failure {
+                discard provider.Rollback()
+                return .Err(failure)
+            }
+            const recorded = rememberWorkKey($result, index, len(links) != 0, &generated)
+            prepared.PushFront(acceptedWork { index = index effect = recorded fields = linked })
         }
-        index += 1
+        position += 1
     }
     if !started return .Ok
 
@@ -63,7 +86,8 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
     while !prepared.IsEmpty() {
         match prepared.PopFront() {
             Some(work): {
-                const acceptedWrite { index as entryIndex effect } = work
+                const acceptedWork { index as entryIndex effect fields } = work
+                if !fields.IsEmpty() { items[entryIndex].Entry.Entity.Apply($fields) }
                 items[entryIndex].Entry.applyEffect($effect)
                 items[entryIndex].Entry.accept()
             }
@@ -71,6 +95,26 @@ fn SaveAll(&provider Provider, &items [WorkItem]) Result<void, StoreError> {
         }
     }
     .Ok
+}
+
+struct acceptedWork {
+    index usize
+    effect writeEffect
+    fields Row
+}
+
+fn rememberWorkKey(
+    $result writeEffect, index usize, saveKey bool, &generated Row
+) writeEffect {
+    if !saveKey return $result
+    match result {
+        GeneratedKey(value): {
+            generated.Set(format.Usize(index), value.Copy())
+            .GeneratedKey($value)
+        }
+        Version(value): .Version(value)
+        NoEffect: .NoEffect
+    }
 }
 
 fn pendingWork(state EntityState, patch Row) bool {
@@ -82,7 +126,15 @@ fn pendingWork(state EntityState, patch Row) bool {
     }
 }
 
-fn writeWork(&item WorkItem, &provider Provider, $patch Row) Result<writeEffect, StoreError> {
+fn writeWork(&item WorkItem, &provider Provider, $patch Row, &linked Row) Result<writeEffect, StoreError> {
     const table = text.Copy(item.Table)
-    item.Entry.writePrepared(&provider, table, $patch)
+    if linked.IsEmpty() return item.Entry.writePrepared(&provider, table, $patch)
+    const original = replace item.Entry.Entity with NewRow()
+    var prior = original
+    var updated = prior.Copy()
+    updated.Apply(linked.Copy())
+    item.Entry.Entity = $updated
+    const result = item.Entry.writePrepared(&provider, table, $patch)
+    item.Entry.Entity = $prior
+    result
 }
