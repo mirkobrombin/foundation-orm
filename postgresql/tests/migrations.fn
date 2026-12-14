@@ -1,0 +1,60 @@
+package orm.postgresql
+
+import orm
+import std.collections
+import std.env
+
+test "PostgreSQL migration failure rolls back DDL and allows retry with the same ID" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else failure { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const opened = OpenProvider(dsn) else failure { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Schema("CREATE TEMP TABLE migration_anchor (id bigint)") else failure {
+        panic("cannot initialize temporary schema")
+    }
+    provider.Schema("SET search_path TO pg_temp") else failure { panic("cannot set temporary search path") }
+
+    const noColumns [0]orm.ColumnDef = []
+    const before = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const after = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "label" Type = .Text }
+    ]
+    var broken = collections.NewList<orm.TableMigration>()
+    broken.PushFront(orm.PlanTable("missing_table", before, after))
+    broken.PushFront(orm.PlanTable("migration_items", noColumns, before))
+    expect(match orm.ApplyMigration(&provider, "001", $broken) {
+        Ok(applied): false
+        Err(error): match error { ApplyFailed: true _: false }
+    })
+    expect(match provider.Find("migration_items", orm.Value { Kind = .Integer Integer = 1 }) {
+        Ok(row): false
+        Err(error): true
+    })
+
+    var corrected = collections.NewList<orm.TableMigration>()
+    corrected.PushFront(orm.PlanTable("migration_items", noColumns, after))
+    expect(match orm.ApplyMigration(&provider, "001", $corrected) {
+        Ok(applied): applied
+        Err(error): false
+    })
+    var row = orm.NewRow()
+    row.Set("label", orm.Value { Kind = .Text Text = "ready" })
+    provider.Insert("migration_items", orm.Value { Kind = .Integer Integer = 1 }, $row) else failure {
+        panic("cannot insert migrated row")
+    }
+
+    var repeated = collections.NewList<orm.TableMigration>()
+    repeated.PushFront(orm.PlanTable("migration_items", after, noColumns))
+    expect(match orm.ApplyMigration(&provider, "001", $repeated) {
+        Ok(applied): !applied
+        Err(error): false
+    })
+    expect(match provider.Find("migration_items", orm.Value { Kind = .Integer Integer = 1 }) {
+        Ok(row): match row { Some(found): true None: false }
+        Err(error): false
+    })
+}

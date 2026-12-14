@@ -1,0 +1,69 @@
+package orm.postgresql
+
+import orm
+import std.collections
+import std.text
+
+methods Provider {
+    fn BeginMigration(&self) Result<void, orm.MigrationError> {
+        self.Begin() else failure { return .Err(.BeginFailed) }
+        var keys = collections.NewList<orm.Value>()
+        // Share the advisory lock key with the Go migration runner.
+        keys.PushFront(orm.Value { Kind = .Integer Integer = 512970878312 })
+        const locked = self.connection.ExecuteFragment(orm.SqlFragment {
+            Text = "SELECT pg_advisory_xact_lock($1::bigint)" Parameters = keys
+        }) else failure {
+            self.RollbackMigration()
+            return .Err(.BeginFailed)
+        }
+        const history = "CREATE TABLE IF NOT EXISTS \"_wormhole_migrations_history\" (" +
+            "\"migration_id\" TEXT PRIMARY KEY, \"applied_at\" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        self.Schema(history) else failure {
+            self.RollbackMigration()
+            return .Err(.HistoryFailed)
+        }
+        .Ok
+    }
+
+    fn HasMigration(&self, id String) Result<bool, orm.MigrationError> {
+        const found = self.findWhere("_wormhole_migrations_history", orm.Where(orm.Condition {
+            Column = "migration_id" Operator = .Equal Value = orm.Value { Kind = .Text Text = text.Copy(id) }
+        })) else failure { return .Err(.HistoryFailed) }
+        .Ok(match found { Some(row): true None: false })
+    }
+
+    fn ApplyTable(&self, $migration orm.TableMigration) Result<void, orm.MigrationError> {
+        if self.transactionState() != 2 return .Err(.ApplyFailed)
+        const compiled = orm.CompileMigration(.PostgreSQL, $migration) else failure { return .Err(.ApplyFailed) }
+        var statements = compiled
+        while !statements.IsEmpty() {
+            match statements.PopFront() {
+                Some(statement): {
+                    self.Schema(statement) else failure { return .Err(.ApplyFailed) }
+                }
+                None: {}
+            }
+        }
+        .Ok
+    }
+
+    fn RecordMigration(&self, id String) Result<void, orm.MigrationError> {
+        if self.transactionState() != 2 return .Err(.HistoryFailed)
+        var row = orm.NewRow()
+        row.Set("migration_id", orm.Value { Kind = .Text Text = text.Copy(id) })
+        self.insertRow("_wormhole_migrations_history", $row) else failure { return .Err(.HistoryFailed) }
+        .Ok
+    }
+
+    fn CommitMigration(&self) Result<void, orm.MigrationError> {
+        self.Commit() else failure { return .Err(.CommitFailed) }
+        .Ok
+    }
+
+    fn RollbackMigration(&self) void {
+        const state = self.transactionState()
+        if state == 2 || state == 3 {
+            discard self.Rollback()
+        }
+    }
+}
