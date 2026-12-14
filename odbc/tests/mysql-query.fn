@@ -1,0 +1,49 @@
+package orm.odbc
+
+import orm
+import std.env
+
+test "MySQL ODBC applies conflict updates and grouped projections" {
+    const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
+    var provider = opened
+    provider.Schema("CREATE TEMPORARY TABLE query_metrics (id BIGINT PRIMARY KEY, label VARCHAR(100), amount BIGINT)") else {
+        panic("cannot create query fixture")
+    }
+    provider.Schema("INSERT INTO query_metrics VALUES (1,'alpha',1),(2,'alpha',2),(3,'beta',3)") else {
+        panic("cannot seed query fixture")
+    }
+    var update = orm.NewRow()
+    update.Set("id", orm.Value { Kind = .Integer Integer = 1 })
+    update.Set("label", orm.Value { Kind = .Text Text = "ignored" })
+    update.Set("amount", orm.Value { Kind = .Integer Integer = 9 })
+    const affected = provider.Upsert("query_metrics", $update, ["id"], ["amount"]) else {
+        panic("cannot apply MySQL upsert")
+    }
+    expect(affected > 0)
+    var query = orm.SelectFrom("query_metrics")
+    query.Select(orm.Selection { Field = orm.ColumnRef { Column = "label" } })
+    query.Select(orm.Selection {
+        Field = orm.ColumnRef { Column = "id" } Function = .Count Alias = "matches"
+    })
+    query.GroupBy(orm.ColumnRef { Column = "label" })
+    query.Having(orm.Where(orm.Condition {
+        Column = "matches" Operator = .Greater Value = orm.Value { Kind = .Integer Integer = 1 }
+    }))
+    const result = provider.Select($query) else { panic("cannot run grouped MySQL query") }
+    var rows = result
+    const first = match rows.PopFront() { Some(row): row None: { panic("missing MySQL aggregate") } }
+    var fields = first
+    expect(match fields.Get("label") { Some(value): value.Text == "alpha" None: false })
+    expect(match fields.Get("matches") { Some(value): value.Integer == 2 None: false })
+    expect(rows.IsEmpty())
+    const row = provider.Find("query_metrics", orm.Value { Kind = .Integer Integer = 1 }) else {
+        panic("cannot read MySQL upsert")
+    }
+    var inserted = match row { Some(value): value None: { panic("upsert row missing") } }
+    expect(match inserted.Get("amount") { Some(value): value.Integer == 9 None: false })
+}
