@@ -1,0 +1,274 @@
+package orm
+
+import std.collections
+import std.format
+import std.fs
+import std.json
+import std.parse
+import std.text
+
+// Stores generated operations in the order they will be applied.
+struct MigrationFile {
+    Id String
+    Tables own collections.List<TableMigration>
+}
+
+fn EncodeMigrationFile($file MigrationFile) Result<String, SnapshotError> {
+    const MigrationFile { Id Tables } = file
+    if Id == "" return .Err(.InvalidSchema)
+    var envelope = json.NewArray()
+    envelope.Add(.Text("orm.migration/v1"))
+    envelope.Add(.Text($Id))
+    var changes = json.NewArray()
+    var tables = Tables
+    while !tables.IsEmpty() {
+        match tables.PopFront() {
+            Some(table): changes.Add(encodeTableMigration($table))
+            None: {}
+        }
+    }
+    envelope.Add(.Array($changes))
+    const encoded = json.Stringify(.Array($envelope)) else failure { return .Err(.Encode(failure)) }
+    .Ok($encoded)
+}
+
+fn DecodeMigrationFile(source String) Result<MigrationFile, SnapshotError> {
+    const value = json.Parse(source) else failure { return .Err(.Parse(failure)) }
+    var envelope = match value {
+        Array(items): items
+        _: { return .Err(.InvalidSchema) }
+    }
+    if envelope.Len() != 3 return .Err(.InvalidSchema)
+    const version = takeText(&envelope) else failure { return .Err(failure) }
+    const id = takeText(&envelope) else failure { return .Err(failure) }
+    if version != "orm.migration/v1" || id == "" return .Err(.InvalidSchema)
+    const encoded = takeMigrationArray(&envelope) else failure { return .Err(failure) }
+    var changes = encoded
+    var reversed = collections.NewList<TableMigration>()
+    while changes.Len() > 0 {
+        const entry = takeMigrationArray(&changes) else failure { return .Err(failure) }
+        const table = decodeTableMigration($entry) else failure { return .Err(failure) }
+        reversed.PushFront($table)
+    }
+    .Ok(MigrationFile { Id = id Tables = inSqlOrder($reversed) })
+}
+
+fn WriteMigrationFile(path String, $file MigrationFile, limit u64) Result<void, SnapshotError> {
+    const encoded = EncodeMigrationFile($file) else failure { return .Err(failure) }
+    fs.WriteTextAtomic(path, encoded, limit) else failure { return .Err(.Write(failure)) }
+    .Ok
+}
+
+fn ReadMigrationFile(path String, limit u64) Result<MigrationFile, SnapshotError> {
+    const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    DecodeMigrationFile(source)
+}
+
+fn encodeTableMigration($table TableMigration) json.Value {
+    const TableMigration { Table Change Indexes } = table
+    var fields = json.NewArray()
+    fields.Add(.Text($Table))
+    fields.Add(encodeTableChange($Change))
+    var indexes = json.NewArray()
+    var pending = Indexes
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(index): indexes.Add(encodeMigrationIndex($index))
+            None: {}
+        }
+    }
+    fields.Add(.Array($indexes))
+    .Array($fields)
+}
+
+fn encodeTableChange($change TableChange) json.Value {
+    var fields = json.NewArray()
+    match change {
+        Create(columns): {
+            fields.Add(.Text("create"))
+            var pending = columns
+            var encoded = json.NewArray()
+            while !pending.IsEmpty() {
+                match pending.PopFront() {
+                    Some(column): encoded.Add(encodeColumn(column))
+                    None: {}
+                }
+            }
+            fields.Add(.Array($encoded))
+        }
+        Alter(operations): {
+            fields.Add(.Text("alter"))
+            var encoded = json.NewArray()
+            var pending = operations
+            while !pending.IsEmpty() {
+                match pending.PopFront() {
+                    Some(operation): encoded.Add(encodeColumnChange($operation))
+                    None: {}
+                }
+            }
+            fields.Add(.Array($encoded))
+        }
+        Drop: fields.Add(.Text("drop"))
+        Unchanged: fields.Add(.Text("unchanged"))
+    }
+    .Array($fields)
+}
+
+fn encodeColumnChange($change MigrationOp) json.Value {
+    var fields = json.NewArray()
+    match change {
+        AddColumn(column): {
+            fields.Add(.Text("add"))
+            fields.Add(encodeColumn(column))
+        }
+        AlterColumn(column): {
+            fields.Add(.Text("alter"))
+            fields.Add(encodeColumn(column))
+        }
+        DropColumn(name): {
+            fields.Add(.Text("drop"))
+            fields.Add(.Text($name))
+        }
+    }
+    .Array($fields)
+}
+
+fn encodeMigrationIndex($operation IndexOp) json.Value {
+    var fields = json.NewArray()
+    match operation {
+        DropIndex(name): {
+            fields.Add(.Text("drop"))
+            fields.Add(.Text($name))
+        }
+        CreateIndex(index): {
+            const IndexDef { Name Unique Members } = index
+            fields.Add(.Text("create"))
+            fields.Add(.Text($Name))
+            fields.Add(.Bool(Unique))
+            var pending = Members
+            var members = json.NewArray()
+            while !pending.IsEmpty() {
+                match pending.PopFront() {
+                    Some(member): {
+                        const IndexMember { Name Column Position Unique } = member
+                        var entry = json.NewArray()
+                        entry.Add(.Text($Column))
+                        entry.Add(.Number(format.I64(Position)))
+                        members.Add(.Array($entry))
+                    }
+                    None: {}
+                }
+            }
+            fields.Add(.Array($members))
+        }
+    }
+    .Array($fields)
+}
+
+fn decodeTableMigration($fields own json.Array) Result<TableMigration, SnapshotError> {
+    var encoded = fields
+    if encoded.Len() != 3 return .Err(.InvalidSchema)
+    const name = takeText(&encoded) else failure { return .Err(failure) }
+    if name == "" return .Err(.InvalidSchema)
+    const shape = takeMigrationArray(&encoded) else failure { return .Err(failure) }
+    const change = decodeTableChange($shape) else failure { return .Err(failure) }
+    const operationList = takeMigrationArray(&encoded) else failure { return .Err(failure) }
+    var pending = operationList
+    var indexes = collections.NewList<IndexOp>()
+    while pending.Len() > 0 {
+        const entry = takeMigrationArray(&pending) else failure { return .Err(failure) }
+        const operation = decodeMigrationIndex($entry) else failure { return .Err(failure) }
+        indexes.PushFront($operation)
+    }
+    .Ok(TableMigration { Table = name Change = change Indexes = inSqlOrder($indexes) })
+}
+
+fn decodeTableChange($fields own json.Array) Result<TableChange, SnapshotError> {
+    var encoded = fields
+    const kind = takeText(&encoded) else failure { return .Err(failure) }
+    if kind == "drop" && encoded.Len() == 0 return .Ok(.Drop)
+    if kind == "unchanged" && encoded.Len() == 0 return .Ok(.Unchanged)
+    if encoded.Len() != 1 return .Err(.InvalidSchema)
+    const items = takeMigrationArray(&encoded) else failure { return .Err(failure) }
+    if kind == "create" {
+        if items.Len() == 0 return .Err(.InvalidSchema)
+        const columns = decodeColumns($items) else failure { return .Err(failure) }
+        return .Ok(.Create($columns))
+    }
+    if kind != "alter" return .Err(.InvalidSchema)
+    var changes = items
+    var operations = collections.NewList<MigrationOp>()
+    while changes.Len() > 0 {
+        const entry = takeMigrationArray(&changes) else failure { return .Err(failure) }
+        const operation = decodeColumnChange($entry) else failure { return .Err(failure) }
+        operations.PushFront($operation)
+    }
+    .Ok(.Alter(inSqlOrder($operations)))
+}
+
+fn decodeColumnChange($fields own json.Array) Result<MigrationOp, SnapshotError> {
+    var encoded = fields
+    if encoded.Len() != 2 return .Err(.InvalidSchema)
+    const kind = takeText(&encoded) else failure { return .Err(failure) }
+    if kind == "drop" {
+        const name = takeText(&encoded) else failure { return .Err(failure) }
+        return .Ok(.DropColumn($name))
+    }
+    const value = match encoded.PopFront() {
+        Some(entry): entry
+        None: { return .Err(.InvalidSchema) }
+    }
+    const column = decodeColumn($value) else failure { return .Err(failure) }
+    if kind == "add" return .Ok(.AddColumn($column))
+    if kind == "alter" return .Ok(.AlterColumn($column))
+    .Err(.InvalidSchema)
+}
+
+fn decodeMigrationIndex($fields own json.Array) Result<IndexOp, SnapshotError> {
+    var encoded = fields
+    const kind = takeText(&encoded) else failure { return .Err(failure) }
+    const name = takeText(&encoded) else failure { return .Err(failure) }
+    if name == "" return .Err(.InvalidSchema)
+    if kind == "drop" && encoded.Len() == 0 return .Ok(.DropIndex($name))
+    if kind != "create" || encoded.Len() != 2 return .Err(.InvalidSchema)
+    const unique = takeBool(&encoded) else failure { return .Err(failure) }
+    const entries = takeMigrationArray(&encoded) else failure { return .Err(failure) }
+    var pending = entries
+    if pending.Len() == 0 return .Err(.InvalidSchema)
+    var members = collections.NewList<IndexMember>()
+    while pending.Len() > 0 {
+        const entry = takeMigrationArray(&pending) else failure { return .Err(failure) }
+        const member = decodeMigrationIndexMember(name, unique, $entry) else failure { return .Err(failure) }
+        members.PushFront($member)
+    }
+    .Ok(.CreateIndex(IndexDef { Name = name Unique = unique Members = inSqlOrder($members) }))
+}
+
+fn decodeMigrationIndexMember(
+    name String, unique bool, $field own json.Array
+) Result<IndexMember, SnapshotError> {
+    var encoded = field
+    if encoded.Len() != 2 return .Err(.InvalidSchema)
+    const column = takeText(&encoded) else failure { return .Err(failure) }
+    const position = match encoded.PopFront() {
+        Some(value): match value {
+            Number(number): {
+                const parsed = parse.I64(number) else { return .Err(.InvalidSchema) }
+                parsed
+            }
+            _: { return .Err(.InvalidSchema) }
+        }
+        None: { return .Err(.InvalidSchema) }
+    }
+    .Ok(IndexMember { Name = text.Copy(name) Column = column Unique = unique Position = position })
+}
+
+fn takeMigrationArray(&items json.Array) Result<own json.Array, SnapshotError> {
+    match items.PopFront() {
+        Some(value): match value {
+            Array(entries): .Ok($entries)
+            _: .Err(.InvalidSchema)
+        }
+        None: .Err(.InvalidSchema)
+    }
+}

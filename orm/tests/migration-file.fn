@@ -1,0 +1,84 @@
+package orm
+
+import std.collections
+import std.text
+
+test "a generated migration file round trips table and index operations in order" {
+    const empty [0]ColumnDef = []
+    const noIndexes [0]IndexMember = []
+    const old = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "score" Type = .Integer },
+        ColumnDef { Name = "retired" Type = .Text }
+    ]
+    const updated = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "score" Type = .Float },
+        ColumnDef { Name = "kind" Type = .Text Nullable = true }
+    ]
+    const newIndex = [
+        IndexMember { Name = "idx_new" Column = "id" Position = 1 Unique = true },
+        IndexMember { Name = "idx_new" Column = "kind" Position = 2 Unique = true }
+    ]
+    const oldIndex = [IndexMember { Name = "idx_old" Column = "retired" }]
+    const change = PlanIndexedTable("items", old, updated, oldIndex, newIndex) else failure {
+        panic("cannot plan indexed changes")
+    }
+    var steps = collections.NewList<TableMigration>()
+    steps.PushFront(PlanTable("removed", old, empty))
+    steps.PushFront($change)
+    const create = PlanIndexedTable("created", empty, updated, noIndexes, newIndex) else failure {
+        panic("cannot plan create")
+    }
+    steps.PushFront($create)
+    const encoded = EncodeMigrationFile(MigrationFile { Id = "001_changes" Tables = steps }) else failure {
+        panic("cannot encode migration")
+    }
+    const decoded = DecodeMigrationFile(encoded) else failure { panic("cannot decode migration") }
+    const MigrationFile { Id Tables } = decoded
+    expect(Id == "001_changes")
+    var pending = Tables
+    const first = match pending.PopFront() { Some(table): table None: { panic("missing create") } }
+    const second = match pending.PopFront() { Some(table): table None: { panic("missing alter") } }
+    const third = match pending.PopFront() { Some(table): table None: { panic("missing drop") } }
+    expect(pending.IsEmpty())
+    const firstSql = CompileMigration(.PostgreSQL, $first) else failure { panic("invalid create") }
+    var createSql = firstSql
+    expect(match createSql.PopFront() {
+        Some(sql): text.StartsWith(sql, "CREATE TABLE IF NOT EXISTS \"created\"")
+        None: false
+    })
+    expect(match createSql.PopFront() {
+        Some(sql): text.Contains(sql, "CREATE UNIQUE INDEX IF NOT EXISTS \"idx_new\" ON \"created\" (\"id\", \"kind\")")
+        None: false
+    })
+    const secondSql = CompileMigration(.PostgreSQL, $second) else failure { panic("invalid alter") }
+    var alterSql = secondSql
+    expect(match alterSql.PopFront() {
+        Some(sql): text.Contains(sql, "DROP INDEX") && text.Contains(sql, "\"idx_old\"")
+        None: false
+    })
+    expect(match alterSql.PopFront() {
+        Some(sql): text.Contains(sql, "ALTER COLUMN \"score\" TYPE")
+        None: false
+    })
+    expect(match alterSql.PopFront() {
+        Some(sql): text.Contains(sql, "ADD COLUMN \"kind\" TEXT")
+        None: false
+    })
+    expect(match alterSql.PopFront() {
+        Some(sql): text.Contains(sql, "DROP COLUMN \"retired\"")
+        None: false
+    })
+    expect(match alterSql.PopFront() {
+        Some(sql): text.Contains(sql, "CREATE UNIQUE INDEX")
+        None: false
+    })
+    const thirdSql = CompileMigration(.PostgreSQL, $third) else failure { panic("invalid drop") }
+    var dropSql = thirdSql
+    expect(match dropSql.PopFront() { Some(sql): sql == "DROP TABLE IF EXISTS \"removed\"" None: false })
+    expect(match DecodeMigrationFile("[\"orm.migration/v1\",\"001\",[[\"items\",[\"unknown\"],[]]]]") {
+        Ok(file): false
+        Err(error): match error { InvalidSchema: true _: false }
+    })
+}
