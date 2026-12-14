@@ -120,6 +120,10 @@ enum QueryError {
     VectorUnsupported
     DistinctSetOperation
     MixedSetOperations
+    AggregateRequired
+    AggregateFieldRequired
+    DuplicateAggregateAlias
+    MixedAggregateProjection
 }
 
 fn CompileSelectChecked(dialect SqlDialect, $query SelectQuery) Result<SqlFragment, QueryError> {
@@ -136,14 +140,24 @@ methods sqlFilterCompiler {
     fn writeSelect(&self, $query SelectQuery, outer bool) String {
         const SelectQuery { Table Distinct Page columns joins groups sorts sets where having } = query
         const hasOrder = !sorts.IsEmpty()
-        const projection = self.sqlProjection(inSqlOrder($columns))
+        const selected = self.sqlProjection(inSqlOrder($columns))
+        const groupColumns = sqlGroups(self.dialect, inSqlOrder($groups))
+        const grouped = if groupColumns == "" { "" } else { " GROUP BY " + text.Copy(groupColumns) }
+        const projection = if selected.HasAggregate && !selected.HasPlain && groupColumns != "" {
+            groupColumns + ", " + text.Copy(selected.Text)
+        } else {
+            text.Copy(selected.Text)
+        }
         const pageForPrefix = if outer { Page } else { Page {} }
-        const prefix = selectPrefix(self.dialect, Distinct, pageForPrefix)
+        const distinctRows = Distinct && !selected.HasAggregate
+        const prefix = selectPrefix(self.dialect, distinctRows, pageForPrefix)
         const source = SqlIdentifier(self.dialect, Table)
         const joined = self.writeJoins(inSqlOrder($joins))
         const filtered = self.writeClause(" WHERE ", $where)
-        const grouped = sqlGroups(self.dialect, inSqlOrder($groups))
         const filteredGroup = self.writeClause(" HAVING ", $having)
+        if !selected.HasAggregate && (grouped != "" || filteredGroup != "") {
+            self.shapeError = .Some(.AggregateRequired)
+        }
         const head = prefix + projection + " FROM " + source + joined + filtered + grouped + filteredGroup
         if !outer return head
 
@@ -218,32 +232,68 @@ fn selectPrefix(dialect SqlDialect, distinct bool, page Page) String {
     }
 }
 
+struct projectionSql {
+    Text String
+    HasAggregate bool
+    HasPlain bool
+}
+
 methods sqlFilterCompiler {
-    fn sqlProjection(&self, $columns own collections.List<Selection>) String {
+    fn sqlProjection(&self, $columns own collections.List<Selection>) projectionSql {
         var remaining = columns
-        if remaining.IsEmpty() return "*"
+        if remaining.IsEmpty() return projectionSql { Text = "*" HasAggregate = false HasPlain = false }
         var rendered = ""
+        var plain = false
+        var aggregate = false
+        var expressionSelected = false
+        var aliases = NewRow()
         while !remaining.IsEmpty() {
             match remaining.PopFront() {
                 Some(item): {
-                    const sql = self.selectionSql($item)
+                    const Selection { Field Function Alias Expression } = item
+                    const sql = match Expression {
+                        Some(expression): {
+                            expressionSelected = true
+                            self.expression($expression)
+                        }
+                        None: {
+                            match Function {
+                                Column: { plain = true }
+                                _: {
+                                    aggregate = true
+                                    self.checkAggregate(Function, Field, Alias, &aliases)
+                                }
+                            }
+                            aggregateSql(self.dialect, Function, Field)
+                        }
+                    }
                     const separator = if rendered == "" { "" } else { ", " }
                     rendered = rendered + separator + sql
+                    if Alias != "" {
+                        rendered = rendered + " AS " + SqlIdentifier(self.dialect, Alias)
+                    }
                 }
                 None: {}
             }
         }
-        rendered
+        if aggregate && expressionSelected {
+            self.shapeError = .Some(.MixedAggregateProjection)
+        }
+        projectionSql { Text = rendered HasAggregate = aggregate HasPlain = plain }
     }
 
-    fn selectionSql(&self, $item Selection) String {
-        const Selection { Field Function Alias Expression } = item
-        const rendered = match Expression {
-            Some(expression): self.expression($expression)
-            None: aggregateSql(self.dialect, Function, Field)
+    fn checkAggregate(&self, function Aggregate, field ColumnRef, alias String, &aliases Row) void {
+        if field.Column == "" || field.Column == "*" {
+            match function {
+                Count: {}
+                _: { self.shapeError = .Some(.AggregateFieldRequired) }
+            }
         }
-        if Alias == "" return rendered
-        rendered + " AS " + SqlIdentifier(self.dialect, Alias)
+        if alias == "" return
+        match aliases.Get(alias) {
+            Some(value): { self.shapeError = .Some(.DuplicateAggregateAlias) }
+            None: aliases.Set(text.Copy(alias), Value { Kind = .Null })
+        }
     }
 }
 
@@ -251,7 +301,7 @@ fn aggregateSql(dialect SqlDialect, function Aggregate, column ColumnRef) String
     const field = if column.Column == "*" { "*" } else { columnSql(dialect, column) }
     match function {
         Column: field
-        Count: "COUNT(" + field + ")"
+        Count: if column.Column == "" { "COUNT(*)" } else { "COUNT(" + field + ")" }
         Sum: "SUM(" + field + ")"
         Avg: "AVG(" + field + ")"
         Min: "MIN(" + field + ")"
@@ -301,7 +351,7 @@ fn sqlGroups(dialect SqlDialect, $groups own collections.List<ColumnRef>) String
     while !remaining.IsEmpty() {
         match remaining.PopFront() {
             Some(column): {
-                const prefix = if rendered == "" { " GROUP BY " } else { ", " }
+                const prefix = if rendered == "" { "" } else { ", " }
                 rendered = rendered + prefix + columnSql(dialect, column)
             }
             None: {}

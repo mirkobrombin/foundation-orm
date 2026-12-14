@@ -45,6 +45,49 @@ test "SQL Server uses TOP and OFFSET FETCH for their respective query plans" {
     expect(last.Text == "SELECT * FROM [users] ORDER BY [id] ASC OFFSET 3 ROWS FETCH NEXT 2 ROWS ONLY")
 }
 
+test "checked aggregates include grouped columns and validate projection shape" {
+    var counts = SelectFrom("entries")
+    counts.Distinct = true
+    counts.GroupBy(ColumnRef { Column = "kind" })
+    counts.Select(Selection { Field = ColumnRef { Column = "" } Function = .Count Alias = "total" })
+    expect(match CompileSelectChecked(.PostgreSQL, $counts) {
+        Ok(sql): sql.Text == "SELECT \"kind\", COUNT(*) AS \"total\" FROM \"entries\" GROUP BY \"kind\""
+        Err(error): false
+    })
+
+    var unaggregated = SelectFrom("entries")
+    unaggregated.GroupBy(ColumnRef { Column = "kind" })
+    expect(match CompileSelectChecked(.SQLite, $unaggregated) {
+        Ok(sql): false
+        Err(error): match error { AggregateRequired: true _: false }
+    })
+
+    var sum = SelectFrom("entries")
+    sum.Select(Selection { Field = ColumnRef { Column = "*" } Function = .Sum })
+    expect(match CompileSelectChecked(.PostgreSQL, $sum) {
+        Ok(sql): false
+        Err(error): match error { AggregateFieldRequired: true _: false }
+    })
+
+    var repeated = SelectFrom("entries")
+    repeated.Select(Selection { Field = ColumnRef { Column = "id" } Function = .Count Alias = "total" })
+    repeated.Select(Selection { Field = ColumnRef { Column = "id" } Function = .Max Alias = "total" })
+    expect(match CompileSelectChecked(.SQLite, $repeated) {
+        Ok(sql): false
+        Err(error): match error { DuplicateAggregateAlias: true _: false }
+    })
+
+    var mixed = SelectFrom("entries")
+    var fallback = Coalesce()
+    fallback.Add(.Column(ColumnRef { Column = "kind" }))
+    mixed.Select(Selection { Field = ColumnRef { Column = "" } Expression = .Some(.Coalesce($fallback)) })
+    mixed.Select(Selection { Field = ColumnRef { Column = "" } Function = .Count Alias = "total" })
+    expect(match CompileSelectChecked(.SQLite, $mixed) {
+        Ok(sql): false
+        Err(error): match error { MixedAggregateProjection: true _: false }
+    })
+}
+
 test "set operands keep a shared bind sequence and only the outer query tail" {
     var head = SelectFrom("users")
     head.Select(Selection { Field = ColumnRef { Column = "id" } })
