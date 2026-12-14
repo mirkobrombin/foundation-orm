@@ -1,0 +1,125 @@
+package orm.postgresql
+
+import orm
+import std.collections
+import std.text
+
+struct LiveColumn {
+    Name String
+    SqlType String
+    Nullable bool
+    PrimaryKeyPosition i64
+    Default Option<String>
+}
+
+struct LiveTable {
+    Name String
+    Columns own collections.List<LiveColumn>
+}
+
+methods Provider {
+    // Reads base tables from the active schema in one statement.
+    fn IntrospectSchema(&self) Result<own collections.List<LiveTable>, orm.StoreError> {
+        const sql = "SELECT t.table_name AS table_name, c.column_name, upper(c.data_type) AS sql_type, " +
+            "c.is_nullable = 'YES' AS nullable, c.column_default, COALESCE(pk.ordinal_position, 0) AS pk " +
+            "FROM information_schema.tables AS t " +
+            "LEFT JOIN information_schema.columns AS c ON c.table_schema = t.table_schema " +
+            "AND c.table_name = t.table_name " +
+            "LEFT JOIN (" +
+            "SELECT k.table_schema, k.table_name, k.column_name, k.ordinal_position " +
+            "FROM information_schema.table_constraints AS p " +
+            "JOIN information_schema.key_column_usage AS k ON k.constraint_catalog = p.constraint_catalog " +
+            "AND k.constraint_schema = p.constraint_schema AND k.constraint_name = p.constraint_name " +
+            "AND k.table_schema = p.table_schema AND k.table_name = p.table_name " +
+            "WHERE p.constraint_type = 'PRIMARY KEY' AND p.table_schema = current_schema()" +
+            ") AS pk ON pk.table_schema = c.table_schema AND pk.table_name = c.table_name " +
+            "AND pk.column_name = c.column_name " +
+            "WHERE t.table_schema = current_schema() AND t.table_type = 'BASE TABLE' " +
+            "AND t.table_name <> '_wormhole_migrations_history' " +
+            "ORDER BY t.table_name DESC, c.ordinal_position DESC"
+        const queried = self.connection.Execute(sql, collections.NewList<Option<String>>()) else failure {
+            return .Err(storeError($failure))
+        }
+        const decoded = queried.ReadRows() else failure { return .Err(failure) }
+        var rows = decoded
+        var tables = collections.NewList<LiveTable>()
+        var name = ""
+        var columns = collections.NewList<LiveColumn>()
+        while !rows.IsEmpty() {
+            match rows.PopFront() {
+                Some(row): {
+                    var fields = row
+                    const next = schemaText(&fields, "table_name")
+                    if next != name {
+                        if name != "" {
+                            const previous = replace columns with collections.NewList<LiveColumn>()
+                            tables.PushFront(LiveTable { Name = text.Copy(name) Columns = previous })
+                        }
+                        name = text.Copy(next)
+                    }
+                    const column = schemaText(&fields, "column_name")
+                    if column != "" {
+                        columns.PushFront(LiveColumn {
+                            Name = column
+                            SqlType = schemaText(&fields, "sql_type")
+                            Nullable = schemaValue(&fields, "nullable").Boolean
+                            PrimaryKeyPosition = schemaValue(&fields, "pk").Integer
+                            Default = schemaOptionalText(&fields, "column_default")
+                        })
+                    }
+                }
+                None: {}
+            }
+        }
+        if name != "" {
+            tables.PushFront(LiveTable { Name = name Columns = columns })
+        }
+        .Ok($tables)
+    }
+
+    fn DescribeSchema(&self) Result<own collections.List<orm.SchemaTable>, orm.StoreError> {
+        const observed = self.IntrospectSchema() else failure { return .Err(failure) }
+        var live = observed
+        var tables = collections.NewList<orm.SchemaTable>()
+        while !live.IsEmpty() {
+            match live.PopFront() {
+                Some(table): {
+                    const LiveTable { Name Columns } = table
+                    var pending = Columns
+                    var columns = collections.NewList<orm.SchemaColumn>()
+                    while !pending.IsEmpty() {
+                        match pending.PopFront() {
+                            Some(column): columns.PushFront(orm.SchemaColumn {
+                                Name = text.Copy(column.Name) SqlType = text.Copy(column.SqlType)
+                            })
+                            None: {}
+                        }
+                    }
+                    tables.PushFront(orm.SchemaTable { Name = Name Columns = columns })
+                }
+                None: {}
+            }
+        }
+        .Ok($tables)
+    }
+}
+
+fn schemaText(&row orm.Row, field String) String {
+    const value = schemaValue(&row, field)
+    text.Copy(value.Text)
+}
+
+fn schemaOptionalText(&row orm.Row, field String) Option<String> {
+    const value = schemaValue(&row, field)
+    match value.Kind {
+        Text: .Some(text.Copy(value.Text))
+        _: .None
+    }
+}
+
+fn schemaValue(&row orm.Row, field String) orm.Value {
+    match row.Get(field) {
+        Some(value): value
+        None: orm.Value { Kind = .Null }
+    }
+}

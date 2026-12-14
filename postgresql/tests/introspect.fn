@@ -1,0 +1,62 @@
+package orm.postgresql
+
+import orm
+import std.collections
+import std.env
+import std.text
+
+test "PostgreSQL introspection reads only active-schema base tables and key positions" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else failure { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for the PostgreSQL tests") }
+    }
+    const opened = OpenProvider(dsn) else failure { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Begin() else { panic("cannot begin introspection fixture") }
+    provider.Schema("CREATE SCHEMA orm_introspection") else { panic("cannot create introspection schema") }
+    provider.Schema("CREATE SCHEMA orm_introspection_other") else { panic("cannot create second schema") }
+    provider.Schema("SET LOCAL search_path TO orm_introspection") else { panic("cannot set search path") }
+    provider.Schema("CREATE TABLE orm_introspection_other.hidden (id bigint)") else { panic("cannot create hidden table") }
+    provider.Schema("CREATE TABLE items (id bigint, tenant bigint, label varchar(50) DEFAULT 'new', " +
+        "PRIMARY KEY (tenant, id))") else { panic("cannot create items") }
+    provider.Schema("CREATE TABLE _wormhole_migrations_history (migration_id text)") else { panic("cannot create history") }
+    provider.Schema("CREATE VIEW hidden_view AS SELECT id FROM items") else { panic("cannot create view") }
+
+    const read = provider.IntrospectSchema() else { panic("cannot introspect schema") }
+    var tables = read
+    expect(tables.Len() == 1)
+    const observed = match tables.PopFront() {
+        Some(table): table
+        None: { panic("missing items table") }
+    }
+    const LiveTable { Name Columns } = observed
+    expect(Name == "items")
+    var columns = Columns
+    expect(match columns.PopFront() {
+        Some(column): column.Name == "id" && column.PrimaryKeyPosition == 2 && !column.Nullable
+        None: false
+    })
+    expect(match columns.PopFront() {
+        Some(column): column.Name == "tenant" && column.PrimaryKeyPosition == 1 && !column.Nullable
+        None: false
+    })
+    expect(match columns.PopFront() {
+        Some(column): {
+            const LiveColumn { Name SqlType Nullable PrimaryKeyPosition Default } = column
+            Name == "label" && SqlType == "CHARACTER VARYING" &&
+                Nullable && match Default { Some(value): text.Contains(value, "'new'") None: false }
+        }
+        None: false
+    })
+    var expected = collections.NewList<orm.SchemaTable>()
+    var model = collections.NewList<orm.ColumnDef>()
+    model.PushFront(orm.ColumnDef { Name = "id" Type = .Integer })
+    model.PushFront(orm.ColumnDef { Name = "tenant" Type = .Integer })
+    model.PushFront(orm.ColumnDef { Name = "label" Type = .Text Nullable = true })
+    expected.PushFront(orm.DescribeSnapshot(.PostgreSQL, orm.Snapshot { Table = "items" Columns = model }))
+    const actual = provider.DescribeSchema() else { panic("cannot describe schema") }
+    const drift = orm.DetectDrift($expected, $actual)
+    expect(drift.IsEmpty())
+    provider.Rollback() else { panic("cannot roll back introspection fixture") }
+}
