@@ -19,7 +19,16 @@ struct LiveTable {
 
 methods Provider {
     fn Scaffold(&self) Result<String, orm.StoreError> {
-        const observed = self.IntrospectSchema() else failure { return .Err(failure) }
+        const tables = self.readModelSchema(false) else failure { return .Err(failure) }
+        orm.ScaffoldModels($tables)
+    }
+
+    fn ReadSyncSchema(&self) Result<own collections.List<orm.ScaffoldTable>, orm.StoreError> {
+        self.readModelSchema(true)
+    }
+
+    fn readModelSchema(&self, includeUnderscore bool) Result<own collections.List<orm.ScaffoldTable>, orm.StoreError> {
+        const observed = self.readLiveSchema(includeUnderscore) else failure { return .Err(failure) }
         var pending = observed
         var tables = collections.NewList<orm.ScaffoldTable>()
         while !pending.IsEmpty() {
@@ -45,7 +54,7 @@ methods Provider {
                 None: {}
             }
         }
-        orm.ScaffoldModels(inOrder($tables))
+        .Ok(inOrder($tables))
     }
 
     fn DescribeSchema(&self) Result<own collections.List<orm.SchemaTable>, orm.StoreError> {
@@ -75,8 +84,13 @@ methods Provider {
     }
 
     fn IntrospectSchema(&self) Result<own collections.List<LiveTable>, orm.StoreError> {
+        self.readLiveSchema(false)
+    }
+
+    fn readLiveSchema(&self, includeUnderscore bool) Result<own collections.List<LiveTable>, orm.StoreError> {
+        const filter = if includeUnderscore { "" } else { " AND substr(name, 1, 1) <> '_'" }
         const sql = "SELECT name FROM sqlite_master WHERE type = 'table' " +
-            "AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_' ORDER BY name"
+            "AND name NOT LIKE 'sqlite_%'" + filter + " ORDER BY name"
         const result = self.read("", sql, collections.NewList<orm.Value>()) else failure {
             return .Err(failure)
         }

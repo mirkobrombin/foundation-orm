@@ -1,0 +1,65 @@
+package orm.sqlite
+
+import orm
+
+test "SQLite data sync updates shared fields, inserts missing keys and retains destination-only rows" {
+    const from = OpenProvider(":memory:") else { panic("cannot open sync source") }
+    const to = OpenProvider(":memory:") else { panic("cannot open sync destination") }
+    var source = from
+    var destination = to
+    source.Schema("CREATE TABLE members (tenant INT, id INT, name TEXT, source_only TEXT, PRIMARY KEY (tenant,id))") else {
+        panic("cannot create source members")
+    }
+    source.Schema("INSERT INTO members VALUES (1,1,'alice','s'),(1,2,'bob','t')") else { panic("cannot seed source") }
+    destination.Schema("CREATE TABLE members (tenant INT, id INT, name TEXT, local TEXT DEFAULT 'local', PRIMARY KEY (tenant,id))") else {
+        panic("cannot create destination members")
+    }
+    destination.Schema("INSERT INTO members VALUES (1,1,'old','keep'),(2,1,'other','untouched')") else {
+        panic("cannot seed destination")
+    }
+    syncSQLiteFixture(&source, &destination) else { panic("cannot synchronize members") }
+    checkSyncedMember(&destination, 1, 1, "alice", "keep")
+    checkSyncedMember(&destination, 1, 2, "bob", "local")
+    checkSyncedMember(&destination, 2, 1, "other", "untouched")
+}
+
+test "SQLite data sync rolls back a table after a destination constraint fails" {
+    const from = OpenProvider(":memory:") else { panic("cannot open sync source") }
+    const to = OpenProvider(":memory:") else { panic("cannot open sync destination") }
+    var source = from
+    var destination = to
+    source.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)") else { panic("cannot create source items") }
+    source.Schema("INSERT INTO items VALUES (1,'changed'),(2,'blocked')") else { panic("cannot seed source items") }
+    destination.Schema("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT CHECK(label <> 'blocked'))") else {
+        panic("cannot create destination items")
+    }
+    destination.Schema("INSERT INTO items VALUES (1,'original')") else { panic("cannot seed destination items") }
+    expect(match syncSQLiteFixture(&source, &destination) {
+        Ok: false
+        Err(error): match error { WriteFailed(failure): failure.Table == "items" _: false }
+    })
+    const selected = destination.Find("items", orm.Value { Kind = .Integer Integer = 1 }) else {
+        panic("cannot check restored destination")
+    }
+    var original = match selected { Some(row): row None: { panic("destination row missing") } }
+    expect(match original.Get("label") { Some(value): value.Text == "original" None: false })
+}
+
+fn syncSQLiteFixture(&source Provider, &destination Provider) Result<void, orm.DataSyncError> {
+    const from = source.ReadSyncSchema() else { panic("cannot read source schema") }
+    const to = destination.ReadSyncSchema() else { panic("cannot read destination schema") }
+    orm.SyncDatabase(&source, &destination, $from, $to)
+}
+
+fn checkSyncedMember(&provider Provider, tenant i64, id i64, name String, local String) void {
+    var filter = orm.And(
+        orm.Where(orm.Condition { Column = "tenant" Operator = .Equal Value = orm.Value { Kind = .Integer Integer = tenant } }),
+        orm.Where(orm.Condition { Column = "id" Operator = .Equal Value = orm.Value { Kind = .Integer Integer = id } })
+    )
+    const rows = provider.Execute("members", &filter, orm.Page {}) else { panic("cannot find synchronized member") }
+    var found = rows
+    const row = match found.PopFront() { Some(value): value None: { panic("synchronized member missing") } }
+    var fields = row
+    expect(match fields.Get("name") { Some(value): value.Text == name None: false })
+    expect(match fields.Get("local") { Some(value): value.Text == local None: false })
+}

@@ -44,6 +44,24 @@ struct Cursor {
 }
 
 methods Provider {
+    fn StreamSyncRows(
+        &self, $query orm.SelectQuery, visit fn($orm.Row) Result<bool, orm.StoreError>
+    ) Result<void, orm.StoreError> {
+        const prepared = self.Stream($query) else failure { return .Err(failure) }
+        var cursor = prepared
+        while true {
+            const next = cursor.Next() else failure { return .Err(failure) }
+            match next {
+                Some(row): {
+                    const advance = visit($row) else failure { return .Err(failure) }
+                    if !advance return .Ok
+                }
+                None: { return .Ok }
+            }
+        }
+        .Ok
+    }
+
     // Opens a prepared SELECT and binds its arguments before the first read.
     fn Stream(&self, $query orm.SelectQuery) Result<own Cursor, orm.StoreError> {
         const table = text.Copy(query.Table)

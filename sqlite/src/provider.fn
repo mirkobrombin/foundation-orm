@@ -5,7 +5,8 @@ import std.collections
 import std.format
 import std.text
 
-struct Provider implements orm.Provider, orm.MigrationStore, orm.BulkWriter, orm.UpsertWriter, orm.SelectReader, orm.SeedStore {
+struct Provider implements orm.Provider, orm.MigrationStore, orm.BulkWriter, orm.UpsertWriter, orm.SelectReader, orm.SeedStore,
+orm.SyncReader {
     connection own Connection
     primaryKeys orm.Row
     booleans orm.Row

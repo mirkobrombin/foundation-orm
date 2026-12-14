@@ -1,0 +1,193 @@
+package orm
+
+import std.collections
+import std.text
+
+contract SyncReader {
+    fn StreamSyncRows(
+        &self, $query SelectQuery, visit fn($Row) Result<bool, StoreError>
+    ) Result<void, StoreError>
+}
+
+enum DataSyncError {
+    NoSharedTables
+    MissingKey(String)
+    WriteFailed(DataSyncFailure)
+}
+
+struct DataSyncFailure {
+    Table String
+    Cause StoreError
+}
+
+// Copies shared columns into existing destination tables. Each table commits separately.
+fn SyncDatabase(
+    &source SyncReader, &destination Provider,
+    $sources own collections.List<ScaffoldTable>, $targets own collections.List<ScaffoldTable>
+) Result<void, DataSyncError> {
+    var left = collections.Sort($sources, compareSyncTables)
+    var right = collections.Sort($targets, compareSyncTables)
+    var shared = false
+    while !left.IsEmpty() && !right.IsEmpty() {
+        const from = match left.PopFront() { Some(table): table None: { break } }
+        const to = match right.PopFront() { Some(table): table None: { break } }
+        const order = text.Compare(from.Name, to.Name)
+        if order < 0 {
+            right.PushFront($to)
+            continue
+        }
+        if order > 0 {
+            left.PushFront($from)
+            continue
+        }
+        shared = true
+        const planned = planSync($from, $to) else failure { return .Err(failure) }
+        match planned {
+            Some(plan): {
+                syncSharedTable(&source, &destination, $plan) else failure { return .Err(failure) }
+            }
+            None: {}
+        }
+    }
+    if !shared return .Err(.NoSharedTables)
+    .Ok
+}
+
+fn compareSyncTables(left ScaffoldTable, right ScaffoldTable) i32 {
+    text.Compare(left.Name, right.Name)
+}
+
+struct syncPlan {
+    Table String
+    Query SelectQuery
+    Keys own collections.List<String>
+    KeyCount i32
+}
+
+fn planSync($source ScaffoldTable, $destination ScaffoldTable) Result<Option<syncPlan>, DataSyncError> {
+    const table = text.Copy(source.Name)
+    var available = syncColumnSet($source)
+    const ScaffoldTable { Name Columns } = destination
+    var target = Columns
+    var query = SelectFrom(text.Copy(table))
+    var keys = collections.NewList<String>()
+    var selected i32 = 0
+    var incomplete = false
+    while !target.IsEmpty() {
+        match target.PopFront() {
+            Some(column): match available.Get(column.Name) {
+                Some(value): {
+                    query.Select(Selection { Field = ColumnRef { Column = text.Copy(column.Name) } })
+                    if column.PrimaryKeyPosition > 0 { keys.PushFront(text.Copy(column.Name)) }
+                    selected += 1
+                }
+                None: { if column.PrimaryKeyPosition > 0 { incomplete = true } }
+            }
+            None: {}
+        }
+    }
+    if selected == 0 return .Ok(.None)
+    if incomplete || keys.IsEmpty() return .Err(.MissingKey($Name))
+    const count = keys.Len()
+    .Ok(.Some(syncPlan { Table = table Query = query Keys = keys KeyCount = count }))
+}
+
+fn syncColumnSet($table ScaffoldTable) Row {
+    const ScaffoldTable { Name Columns } = table
+    var pending = Columns
+    var available = NewRow()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): available.Set(text.Copy(column.Name), Value { Kind = .Null })
+            None: {}
+        }
+    }
+    available
+}
+
+fn syncSharedTable(&source SyncReader, &destination Provider, $plan syncPlan) Result<void, DataSyncError> {
+    const syncPlan { Table Query Keys KeyCount } = plan
+    var keys = Keys
+    destination.Begin() else failure { return .Err(.WriteFailed(DataSyncFailure { Table = Table Cause = failure })) }
+    const table = text.Copy(Table)
+    source.StreamSyncRows($Query, fn($row Row) Result<bool, StoreError> capture(&destination, &keys, table, KeyCount) {
+        syncDestinationRow(&destination, table, &keys, KeyCount, $row) else failure { return .Err(failure) }
+        .Ok(true)
+    }) else failure {
+        discard destination.Rollback()
+        return .Err(.WriteFailed(DataSyncFailure { Table = Table Cause = failure }))
+    }
+    destination.Commit() else failure {
+        discard destination.Rollback()
+        return .Err(.WriteFailed(DataSyncFailure { Table = Table Cause = failure }))
+    }
+    .Ok
+}
+
+fn syncDestinationRow(
+    &destination Provider, table String, &keys collections.List<String>, keyCount i32, $incoming Row
+) Result<void, StoreError> {
+    var fields = incoming
+    const identity = syncRowKey(&keys, keyCount, &fields) else failure { return .Err(failure) }
+    var key = identity
+    const existing = destination.FindComposite(table, &key) else failure { return .Err(failure) }
+    match existing {
+        None: {
+            const result = destination.WriteComposite(table, &key, .Insert($fields)) else failure { return .Err(failure) }
+        }
+        Some(row): {
+            var parts = key.Values()
+            const changes = syncNonKeyColumns(&parts, $fields)
+            if !changes.IsEmpty() {
+                const result = destination.WriteComposite(table, &key, .Update(CompositeUpdate {
+                    Changes = changes Guard = .None
+                })) else failure { return .Err(failure) }
+            }
+        }
+    }
+    .Ok
+}
+
+fn syncNonKeyColumns(&parts Row, $incoming Row) Row {
+    var pending = TakeCells($incoming)
+    var changes = NewRow()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(cell): {
+                const Cell { Column Value } = cell
+                match parts.Get(Column) {
+                    Some(value): {}
+                    None: changes.Set($Column, $Value)
+                }
+            }
+            None: {}
+        }
+    }
+    changes
+}
+
+fn syncRowKey(&keys collections.List<String>, count i32, &row Row) Result<CompositeKey, StoreError> {
+    var parts = NewRow()
+    var seen = collections.NewList<String>()
+    while !keys.IsEmpty() {
+        match keys.PopFront() {
+            Some(name): {
+                const selected = row.Get(name)
+                seen.PushFront(text.Copy(name))
+                match selected {
+                    Some(value): match value.Kind { Null: {} _: parts.Set($name, $value) }
+                    None: {}
+                }
+            }
+            None: {}
+        }
+    }
+    while !seen.IsEmpty() {
+        match seen.PopFront() {
+            Some(name): keys.PushFront($name)
+            None: {}
+        }
+    }
+    if parts.Len() != count return .Err(.MissingKey)
+    .Ok(CompositeKey { parts = parts })
+}
