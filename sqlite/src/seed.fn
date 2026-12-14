@@ -1,0 +1,22 @@
+package orm.sqlite
+
+import orm
+
+methods Provider {
+    fn SeedDialect(self) orm.SqlDialect {
+        .SQLite
+    }
+
+    fn BeginSeed(&self) Result<void, orm.StoreError> {
+        if self.transaction return .Err(.TransactionActive)
+        self.Schema("BEGIN IMMEDIATE") else failure { return .Err(failure) }
+        self.transaction = true
+        .Ok
+    }
+
+    fn ApplySeed(&self, $command orm.SqlFragment) Result<void, orm.StoreError> {
+        if !self.transaction return .Err(.NoTransaction)
+        const orm.SqlFragment { Text Parameters } = command
+        self.run(Text, $Parameters)
+    }
+}

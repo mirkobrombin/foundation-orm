@@ -1,0 +1,30 @@
+package orm.postgresql
+
+import orm
+import std.collections
+
+methods Provider {
+    fn SeedDialect(self) orm.SqlDialect {
+        .PostgreSQL
+    }
+
+    fn BeginSeed(&self) Result<void, orm.StoreError> {
+        self.Begin() else failure { return .Err(failure) }
+        var keys = collections.NewList<orm.Value>()
+        // Share the advisory lock key with the Go migration runner.
+        keys.PushFront(orm.Value { Kind = .Integer Integer = 512970878312 })
+        const locked = self.connection.ExecuteFragment(orm.SqlFragment {
+            Text = "SELECT pg_advisory_xact_lock($1::bigint)" Parameters = keys
+        }) else failure {
+            discard self.Rollback()
+            return .Err(failure)
+        }
+        .Ok
+    }
+
+    fn ApplySeed(&self, $command orm.SqlFragment) Result<void, orm.StoreError> {
+        if self.transactionState() != 2 return .Err(.NoTransaction)
+        const affected = self.write($command) else failure { return .Err(failure) }
+        .Ok
+    }
+}

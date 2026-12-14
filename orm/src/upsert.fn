@@ -14,29 +14,50 @@ enum UpsertError {
 fn CompileUpsert(
     dialect SqlDialect, table String, $row Row, targets [String], updates [String]
 ) Result<SqlFragment, UpsertError> {
-    if len(targets) == 0 return .Err(.EmptyConflictTarget)
+    CompileUpsertColumns(dialect, table, $row, upsertColumns(targets), upsertColumns(updates))
+}
+
+fn CompileUpsertColumns(
+    dialect SqlDialect, table String, $row Row, $targets own collections.List<String>, $updates own collections.List<String>
+) Result<SqlFragment, UpsertError> {
+    if targets.IsEmpty() return .Err(.EmptyConflictTarget)
     if row.IsEmpty() return .Err(.EmptyRow)
 
     var proposed = row
+    var pending = updates
     var assignments = ""
     var separator = ""
-    for column in updates {
-        match proposed.Get(column) {
-            None: { return .Err(.UpdateColumnOmitted(text.Copy(column))) }
-            Some(value): {}
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): {
+                match proposed.Get(column) {
+                    None: { return .Err(.UpdateColumnOmitted($column)) }
+                    Some(value): {}
+                }
+                const name = SqlIdentifier(dialect, column)
+                assignments = assignments + text.Copy(separator) + text.Copy(name) + " = " + upsertSource(dialect, name)
+                separator = ", "
+            }
+            None: {}
         }
-        const name = SqlIdentifier(dialect, column)
-        assignments = assignments + text.Copy(separator) + text.Copy(name) + " = " +
-            upsertSource(dialect, name)
-        separator = ", "
     }
     match dialect {
-        SQLServer: { return compileMerge(table, $proposed, targets, assignments) }
+        SQLServer: { return compileMerge(table, $proposed, $targets, assignments) }
         _: {}
     }
     const SqlFragment { Text Parameters } = CompileInsert(dialect, table, $proposed)
-    const conflict = upsertClause(dialect, targets, $assignments)
+    const conflict = upsertClause(dialect, $targets, $assignments)
     .Ok(SqlFragment { Text = Text + conflict Parameters = Parameters })
+}
+
+fn upsertColumns(columns [String]) own collections.List<String> {
+    var values = collections.NewList<String>()
+    var index = len(columns)
+    while index > 0 {
+        index -= 1
+        values.PushFront(text.Copy(columns[index]))
+    }
+    values
 }
 
 fn upsertSource(dialect SqlDialect, name String) String {
@@ -47,39 +68,52 @@ fn upsertSource(dialect SqlDialect, name String) String {
     }
 }
 
-fn upsertClause(dialect SqlDialect, targets [String], $assignments String) String {
+fn upsertClause(dialect SqlDialect, $targets own collections.List<String>, $assignments String) String {
+    var pending = targets
     match dialect {
         MySQL: {
             if assignments != "" return " ON DUPLICATE KEY UPDATE " + assignments
-            const anchor = SqlIdentifier(dialect, targets[0])
+            const first = match pending.PopFront() { Some(column): column None: "" }
+            const anchor = SqlIdentifier(dialect, first)
             return " ON DUPLICATE KEY UPDATE " + text.Copy(anchor) + " = " + anchor
         }
         _: {}
     }
     var columns = ""
     var separator = ""
-    for column in targets {
-        columns = columns + text.Copy(separator) + SqlIdentifier(dialect, column)
-        separator = ", "
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(column): {
+                columns = columns + text.Copy(separator) + SqlIdentifier(dialect, column)
+                separator = ", "
+            }
+            None: {}
+        }
     }
     const resolution = if assignments == "" { "DO NOTHING" } else { "DO UPDATE SET " + assignments }
     " ON CONFLICT (" + columns + ") " + resolution
 }
 
 fn compileMerge(
-    table String, $row Row, targets [String], assignments String
+    table String, $row Row, $targets own collections.List<String>, assignments String
 ) Result<SqlFragment, UpsertError> {
     var proposed = row
+    var keys = targets
     var matchColumns = ""
     var separator = ""
-    for field in targets {
-        match proposed.Get(field) {
-            None: { return .Err(.MatchColumnOmitted(text.Copy(field))) }
-            Some(value): {}
+    while !keys.IsEmpty() {
+        match keys.PopFront() {
+            Some(field): {
+                match proposed.Get(field) {
+                    None: { return .Err(.MatchColumnOmitted($field)) }
+                    Some(value): {}
+                }
+                const name = SqlIdentifier(.SQLServer, field)
+                matchColumns = matchColumns + text.Copy(separator) + "[tgt]." + text.Copy(name) + " = [src]." + name
+                separator = " AND "
+            }
+            None: {}
         }
-        const name = SqlIdentifier(.SQLServer, field)
-        matchColumns = matchColumns + text.Copy(separator) + "[tgt]." + text.Copy(name) + " = [src]." + name
-        separator = " AND "
     }
 
     var compiler = sqlFilterCompiler { dialect = .SQLServer reversed = collections.NewList<Value>() }

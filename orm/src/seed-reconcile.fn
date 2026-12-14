@@ -1,0 +1,185 @@
+package orm
+
+import std.collections
+import std.format
+import std.text
+
+struct SeedTable {
+    Model Snapshot
+    Rows own collections.List<Row>
+    PreviousKeys own collections.List<Row>
+}
+
+struct SeedState {
+    Table String
+    Keys own collections.List<Row>
+}
+
+enum SeedError {
+    Store(StoreError)
+    InvalidKey(String)
+    InvalidRow(String)
+    Compile(UpsertError)
+}
+
+// Runs seed changes under the provider's migration lock or write transaction.
+contract SeedStore {
+    fn SeedDialect(self) SqlDialect
+    fn BeginSeed(&self) Result<void, StoreError>
+    fn ApplySeed(&self, $command SqlFragment) Result<void, StoreError>
+    fn Commit(&self) Result<void, StoreError>
+    fn Rollback(&self) Result<void, StoreError>
+}
+
+// Applies all tables in one transaction. Only keys in PreviousKeys can be removed.
+fn ReconcileSeeds(
+    &store SeedStore, $tables own collections.List<SeedTable>
+) Result<own collections.List<SeedState>, SeedError> {
+    var pending = tables
+    var states = collections.NewList<SeedState>()
+    if pending.IsEmpty() return .Ok($states)
+    store.BeginSeed() else failure { return .Err(.Store(failure)) }
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(table): {
+                const state = reconcileSeedTable(&store, $table) else failure {
+                    discard store.Rollback()
+                    return .Err(failure)
+                }
+                states.PushFront($state)
+            }
+            None: {}
+        }
+    }
+    store.Commit() else failure {
+        discard store.Rollback()
+        return .Err(.Store(failure))
+    }
+    .Ok(inSqlOrder($states))
+}
+
+struct seedWrite {
+    Key Row
+    Insert Row
+    Targets own collections.List<String>
+    Updates own collections.List<String>
+}
+
+fn reconcileSeedTable(&store SeedStore, $table SeedTable) Result<SeedState, SeedError> {
+    const SeedTable { Model Rows PreviousKeys } = table
+    const Snapshot { Table Columns } = Model
+    var definitions = Columns
+    var rows = Rows
+    var present = NewRow()
+    var keys = collections.NewList<Row>()
+    const dialect = store.SeedDialect()
+    while !rows.IsEmpty() {
+        match rows.PopFront() {
+            Some(row): {
+                var fields = row
+                const prepared = prepareSeedWrite(Table, &definitions, &fields) else failure { return .Err(failure) }
+                const seedWrite { Key Insert Targets Updates } = prepared
+                const compiled = CompileUpsertColumns(dialect, Table, $Insert, $Targets, $Updates) else failure {
+                    return .Err(.Compile(failure))
+                }
+                store.ApplySeed($compiled) else failure { return .Err(.Store(failure)) }
+                var key = Key
+                present.Set(seedKeyToken(&key), Value { Kind = .Null })
+                keys.PushFront($key)
+            }
+            None: {}
+        }
+    }
+
+    var previous = PreviousKeys
+    while !previous.IsEmpty() {
+        match previous.PopFront() {
+            Some(row): {
+                var fields = row
+                const prepared = prepareSeedWrite(Table, &definitions, &fields) else failure { return .Err(failure) }
+                const seedWrite { Key Insert Targets Updates } = prepared
+                var key = Key
+                match present.Get(seedKeyToken(&key)) {
+                    Some(found): {}
+                    None: {
+                        var identity = CompositeKey { parts = key }
+                        store.ApplySeed(CompileDelete(dialect, Table, identity.Filter())) else failure {
+                            return .Err(.Store(failure))
+                        }
+                    }
+                }
+            }
+            None: {}
+        }
+    }
+    .Ok(SeedState { Table = Table Keys = inSqlOrder($keys) })
+}
+
+fn prepareSeedWrite(
+    table String, &definitions collections.List<ColumnDef>, &row Row
+) Result<seedWrite, SeedError> {
+    var taken = collections.NewList<ColumnDef>()
+    var targets = collections.NewList<String>()
+    var updates = collections.NewList<String>()
+    var key = NewRow()
+    var insert = NewRow()
+    var read i32 = 0
+
+    while !definitions.IsEmpty() {
+        match definitions.PopFront() {
+            Some(column): {
+                const value = row.Get(column.Name)
+                match value {
+                    Some(field): {
+                        read += 1
+                        if column.PrimaryKey {
+                            if column.Computed || !seedKeyValue(field) return .Err(.InvalidKey(text.Copy(column.Name)))
+                            targets.PushFront(text.Copy(column.Name))
+                            key.Set(text.Copy(column.Name), field.Copy())
+                        }
+                        if !column.Computed {
+                            if !column.PrimaryKey { updates.PushFront(text.Copy(column.Name)) }
+                            insert.Set(text.Copy(column.Name), $field)
+                        }
+                    }
+                    None: {
+                        if column.PrimaryKey return .Err(.InvalidKey(text.Copy(column.Name)))
+                    }
+                }
+                taken.PushFront($column)
+            }
+            None: {}
+        }
+    }
+
+    while !taken.IsEmpty() {
+        match taken.PopFront() {
+            Some(column): definitions.PushFront($column)
+            None: {}
+        }
+    }
+    if key.IsEmpty() return .Err(.InvalidKey(text.Copy(table)))
+    if read != row.Len() return .Err(.InvalidRow(text.Copy(table)))
+    .Ok(seedWrite {
+        Key = key Insert = insert Targets = inSqlOrder($targets) Updates = inSqlOrder($updates)
+    })
+}
+
+fn seedKeyValue(value Value) bool {
+    match value.Kind { Null: false _: true }
+}
+
+fn seedKeyToken(&key Row) String {
+    var parts = TakeCells(key.Copy())
+    var encoded = ""
+    while !parts.IsEmpty() {
+        match parts.PopFront() {
+            Some(cell): {
+                const token = match relatedToken(cell.Value) { Some(value): value None: "" }
+                encoded = encoded + format.U64(text.ByteLen(token)) + ":" + token
+            }
+            None: {}
+        }
+    }
+    encoded
+}

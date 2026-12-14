@@ -1,0 +1,69 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+test "SQLite reconciles seed defaults and removes only previously seeded keys" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE catalog (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, " +
+        "active BOOLEAN NOT NULL DEFAULT 1)") else { panic("cannot create seed table") }
+    provider.Schema("INSERT INTO catalog (id, label) VALUES (99, 'manual')") else { panic("cannot insert manual row") }
+    provider.BooleanColumn("catalog", "active")
+
+    var initial = collections.NewList<orm.SeedTable>()
+    initial.PushFront(seedCatalog("catalog", "[{\"id\":1,\"label\":\"first\",\"active\":false}," +
+            "{\"id\":2,\"label\":\"second\"}]", collections.NewList<orm.Row>()))
+    const seeded = orm.ReconcileSeeds(&provider, $initial) else { panic("cannot apply initial seeds") }
+    var first = seeded
+    const saved = match first.PopFront() { Some(state): state None: { panic("missing seed state") } }
+    const orm.SeedState { Table Keys } = saved
+
+    var changed = collections.NewList<orm.SeedTable>()
+    changed.PushFront(seedCatalog("catalog", "[{\"id\":1,\"label\":\"updated\"},{\"id\":3,\"label\":\"third\"}]", $Keys))
+    const result = orm.ReconcileSeeds(&provider, $changed) else { panic("cannot apply changed seeds") }
+    expect(result.Len() == 1)
+
+    const updated = provider.Find("catalog", seedID(1)) else { panic("cannot read updated seed") }
+    var fields = match updated { Some(row): row None: { panic("missing updated seed") } }
+    expect(match fields.Get("active") { Some(value): !value.Boolean None: false })
+    expect(match fields.Get("label") { Some(value): value.Text == "updated" None: false })
+    expect(match provider.Find("catalog", seedID(2)) {
+        Ok(row): match row { None: true Some(value): false }
+        Err(error): false
+    })
+    expect(match provider.Find("catalog", seedID(99)) {
+        Ok(row): match row { Some(value): true None: false }
+        Err(error): false
+    })
+}
+
+test "SQLite rolls back earlier seed tables when a later table fails" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open SQLite") }
+    var provider = opened
+    provider.Schema("CREATE TABLE catalog (id INTEGER PRIMARY KEY, label TEXT NOT NULL, active BOOLEAN DEFAULT 1)") else {
+        panic("cannot create seed table")
+    }
+    var batch = collections.NewList<orm.SeedTable>()
+    batch.PushFront(seedCatalog("missing_table", "[{\"id\":2,\"label\":\"fails\"}]", collections.NewList<orm.Row>()))
+    batch.PushFront(seedCatalog("catalog", "[{\"id\":1,\"label\":\"must roll back\"}]", collections.NewList<orm.Row>()))
+    expect(match orm.ReconcileSeeds(&provider, $batch) { Ok(result): false Err(error): true })
+    expect(match provider.Find("catalog", seedID(1)) {
+        Ok(row): match row { None: true Some(value): false }
+        Err(error): false
+    })
+}
+
+fn seedCatalog($table String, source String, $previous own collections.List<orm.Row>) orm.SeedTable {
+    var columns = collections.NewList<orm.ColumnDef>()
+    columns.PushFront(orm.ColumnDef { Name = "active" Type = .Boolean })
+    columns.PushFront(orm.ColumnDef { Name = "label" Type = .Text })
+    columns.PushFront(orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true AutoIncrement = true })
+    var model = orm.Snapshot { Table = table Columns = columns }
+    const rows = orm.DecodeSeedRows(source, &model) else { panic("cannot decode seed rows") }
+    orm.SeedTable { Model = model Rows = rows PreviousKeys = previous }
+}
+
+fn seedID(id i64) orm.Value {
+    orm.Value { Kind = .Integer Integer = id }
+}

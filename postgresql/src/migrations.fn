@@ -6,16 +6,7 @@ import std.text
 
 methods Provider {
     fn BeginMigration(&self) Result<void, orm.MigrationError> {
-        self.Begin() else failure { return .Err(.BeginFailed) }
-        var keys = collections.NewList<orm.Value>()
-        // Share the advisory lock key with the Go migration runner.
-        keys.PushFront(orm.Value { Kind = .Integer Integer = 512970878312 })
-        const locked = self.connection.ExecuteFragment(orm.SqlFragment {
-            Text = "SELECT pg_advisory_xact_lock($1::bigint)" Parameters = keys
-        }) else failure {
-            self.RollbackMigration()
-            return .Err(.BeginFailed)
-        }
+        self.BeginSeed() else failure { return .Err(.BeginFailed) }
         const history = "CREATE TABLE IF NOT EXISTS \"_wormhole_migrations_history\" (" +
             "\"migration_id\" TEXT PRIMARY KEY, \"applied_at\" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)"
         self.Schema(history) else failure {

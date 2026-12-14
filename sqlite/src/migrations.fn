@@ -6,9 +6,7 @@ import std.text
 
 methods Provider {
     fn BeginMigration(&self) Result<void, orm.MigrationError> {
-        if self.transaction return .Err(.BeginFailed)
-        self.Schema("BEGIN IMMEDIATE") else failure { return .Err(.BeginFailed) }
-        self.transaction = true
+        self.BeginSeed() else failure { return .Err(.BeginFailed) }
         const sql = "CREATE TABLE IF NOT EXISTS \"_wormhole_migrations_history\" (" +
             "\"migration_id\" TEXT PRIMARY KEY, \"applied_at\" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
         self.Schema(sql) else failure {
