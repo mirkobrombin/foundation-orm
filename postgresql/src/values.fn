@@ -1,0 +1,151 @@
+package orm.postgresql
+
+import orm
+import std.bytes
+import std.collections
+import std.format
+import std.parse
+import std.text
+
+methods Connection {
+    // Sends a compiled PostgreSQL statement and its values separately.
+    fn ExecuteFragment(&self, $fragment orm.SqlFragment) Result<own ResultSet, orm.StoreError> {
+        const orm.SqlFragment { Text Parameters } = fragment
+        const bindings = encodeParameters($Parameters) else failure { return .Err(failure) }
+        const result = self.Execute(Text, $bindings) else failure { return .Err(storeError($failure)) }
+        .Ok($result)
+    }
+}
+
+methods ResultSet {
+    fn ReadRow(self, row i32) Result<orm.Row, orm.StoreError> {
+        if row < 0 || row >= self.Rows() return .Err(.InvalidStatement)
+        var fields = orm.NewRow()
+        var column i32 = 0
+        while column < self.Columns() {
+            const name = self.Name(column) else failure { return .Err(storeError($failure)) }
+            const value = self.readValue(row, column) else failure { return .Err(failure) }
+            fields.Set($name, $value)
+            column += 1
+        }
+        .Ok($fields)
+    }
+
+    fn ReadRows(self) Result<own collections.List<orm.Row>, orm.StoreError> {
+        var result = collections.NewList<orm.Row>()
+        var row = self.Rows()
+        while row > 0 {
+            row -= 1
+            const item = self.ReadRow(row) else failure { return .Err(failure) }
+            result.PushFront($item)
+        }
+        .Ok($result)
+    }
+
+    fn readValue(self, row i32, column i32) Result<orm.Value, orm.StoreError> {
+        const oid = self.Type(column) else failure { return .Err(storeError($failure)) }
+        const data = self.Text(row, column) else failure { return .Err(storeError($failure)) }
+        const value = match data {
+            Some(found): found
+            None: { return .Ok(orm.Value { Kind = .Null }) }
+        }
+        // PostgreSQL's built-in type OIDs for bool, bytea, integers, floats, and numeric.
+        if oid == 16 return .Ok(orm.Value { Kind = .Boolean Boolean = value == "t" })
+        if oid == 17 return parseBinary(value)
+        if oid == 20 || oid == 21 || oid == 23 || oid == 26 {
+            const integer = parse.I64(value) else failure { return .Err(.UnsupportedValue) }
+            return .Ok(orm.Value { Kind = .Integer Integer = integer })
+        }
+        if oid == 700 || oid == 701 || oid == 1700 {
+            const number = parse.F64(value) else failure { return .Err(.UnsupportedValue) }
+            return .Ok(orm.Value { Kind = .Float Float = number })
+        }
+        .Ok(orm.Value { Kind = .Text Text = value })
+    }
+}
+
+fn encodeParameters($values own collections.List<orm.Value>) Result<own collections.List<Option<String>>, orm.StoreError> {
+    var pending = values
+    var reversed = collections.NewList<Option<String>>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(value): {
+                const binding = encodeValue(value) else failure { return .Err(failure) }
+                reversed.PushFront($binding)
+            }
+            None: {}
+        }
+    }
+    var ordered = collections.NewList<Option<String>>()
+    while !reversed.IsEmpty() {
+        match reversed.PopFront() {
+            Some(binding): ordered.PushFront($binding)
+            None: {}
+        }
+    }
+    .Ok($ordered)
+}
+
+fn encodeValue(value orm.Value) Result<Option<String>, orm.StoreError> {
+    match value.Kind {
+        Null: .Ok(.None)
+        Integer: .Ok(.Some(format.I64(value.Integer)))
+        Text: .Ok(.Some(text.Copy(value.Text)))
+        Boolean: .Ok(.Some(if value.Boolean { "true" } else { "false" }))
+        Float: .Ok(.Some(format.F64(value.Float)))
+        Binary: {
+            const raw = value.Binary() else failure { return .Err(.UnsupportedValue) }
+            const encoded = encodeBinary(raw) else failure { return .Err(.UnsupportedValue) }
+            .Ok(.Some($encoded))
+        }
+    }
+}
+
+fn encodeBinary(data bytes.Bytes) Result<String, bytes.Error> {
+    const digits = "0123456789abcdef"
+    const size = data.Len() else failure { return .Err(failure) }
+    const opened = bytes.NewBuilder(2 + size * 2) else failure { return .Err(failure) }
+    var builder = opened
+    builder.Write(bytes.FromText("\\x")) else failure { return .Err(failure) }
+    var index u64 = 0
+    while index < size {
+        const byte = data.At(index) else failure { return .Err(failure) }
+        const upper = text.ByteAt(digits, byte / 16) else failure { return .Err(.InvalidEncoding) }
+        const lower = text.ByteAt(digits, byte % 16) else failure { return .Err(.InvalidEncoding) }
+        builder.WriteByte(upper) else failure { return .Err(failure) }
+        builder.WriteByte(lower) else failure { return .Err(failure) }
+        index += 1
+    }
+    const encoded = builder.Finish() else failure { return .Err(failure) }
+    encoded.Text()
+}
+
+fn parseBinary(value String) Result<orm.Value, orm.StoreError> {
+    const input = copyText(value) else failure { return .Err(storeError($failure)) }
+    // SAFETY: libpq returns owned unescaped bytes, and the ORM value keeps its own copy.
+    unsafe {
+        var size usize = 0
+        const raw = unescapeBytea(input, addressOf(size))
+        release(input)
+        if isNull(raw) return .Err(.UnsupportedValue)
+        const copied = bytes.CopyFromRaw(raw, u64.From(size))
+        freeMemory(raw)
+        const result = copied else failure { return .Err(.UnsupportedValue) }
+        const binary = orm.BinaryValue(result) else failure { return .Err(.UnsupportedValue) }
+        return .Ok($binary)
+    }
+}
+
+fn storeError($error Error) orm.StoreError {
+    match error {
+        Statement(code): {
+            if code == "23505" return .DuplicateKey
+            .Native(7)
+        }
+        Native(code): .Native(code)
+        ConnectionFailed: .Native(1)
+        Allocation: .UnsupportedValue
+        InvalidText: .UnsupportedValue
+        _: .InvalidStatement
+    }
+}
