@@ -1,0 +1,165 @@
+package orm
+
+import std.collections
+import std.text
+
+enum WriteError {
+    EmptyUpdate
+    EmptyBatch
+    ColumnMismatch
+}
+
+// Inserts exactly the supplied columns. Generated or defaulted fields can be omitted by the caller.
+fn CompileInsert(dialect SqlDialect, table String, $row Row) SqlFragment {
+    const source = SqlIdentifier(dialect, table)
+    if row.IsEmpty() {
+        const defaults = match dialect { MySQL: " () VALUES ()" _: " DEFAULT VALUES" }
+        return SqlFragment { Text = "INSERT INTO " + source + defaults Parameters = collections.NewList<Value>() }
+    }
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const cells = compiler.insertCells(TakeCells($row))
+    compiler.finish("INSERT INTO " + source + " (" + text.Copy(cells.columns) + ") VALUES (" +
+        text.Copy(cells.values) + ")")
+}
+
+fn CompileUpdate(
+    dialect SqlDialect, table String, $changes Row, $filter own Filter
+) Result<SqlFragment, WriteError> {
+    if changes.IsEmpty() return .Err(.EmptyUpdate)
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    var cells = TakeCells($changes)
+    var assignments = ""
+    var separator = ""
+    while !cells.IsEmpty() {
+        match cells.PopFront() {
+            Some(cell): {
+                const Cell { Column Value } = cell
+                const placeholder = compiler.bind($Value)
+                assignments = assignments + text.Copy(separator) + SqlIdentifier(dialect, Column) + " = " +
+                    placeholder
+                separator = ", "
+            }
+            None: {}
+        }
+    }
+    const predicate = compiler.compile($filter)
+    .Ok(compiler.finish("UPDATE " + SqlIdentifier(dialect, table) + " SET " + assignments + " WHERE " + predicate))
+}
+
+fn CompileDelete(dialect SqlDialect, table String, $filter own Filter) SqlFragment {
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    const predicate = compiler.compile($filter)
+    compiler.finish("DELETE FROM " + SqlIdentifier(dialect, table) + " WHERE " + predicate)
+}
+
+// All batch rows must contain the same columns. Order in their row maps need not match.
+fn CompileInsertBatch(
+    dialect SqlDialect, table String, $rows own collections.List<Row>
+) Result<SqlFragment, WriteError> {
+    var pending = rows
+    const first = match pending.PopFront() {
+        Some(row): row
+        None: { return .Err(.EmptyBatch) }
+    }
+    if first.IsEmpty() {
+        if !pending.IsEmpty() return .Err(.ColumnMismatch)
+        return .Ok(CompileInsert(dialect, table, $first))
+    }
+
+    var compiler = sqlFilterCompiler { dialect = dialect reversed = collections.NewList<Value>() }
+    var cells = TakeCells($first)
+    var columns = collections.NewList<String>()
+    var names = ""
+    var values = ""
+    var separator = ""
+    while !cells.IsEmpty() {
+        match cells.PopFront() {
+            Some(cell): {
+                const Cell { Column Value } = cell
+                const placeholder = compiler.bind($Value)
+                names = names + text.Copy(separator) + SqlIdentifier(dialect, Column)
+                values = values + text.Copy(separator) + placeholder
+                columns.PushFront($Column)
+                separator = ", "
+            }
+            None: {}
+        }
+    }
+    var ordered = inSqlOrder($columns)
+    var groups = "(" + values + ")"
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(row): {
+                var current = row
+                const placeholders = compiler.batchValues(&ordered, &current) else failure {
+                    return .Err(failure)
+                }
+                groups = groups + ", (" + placeholders + ")"
+            }
+            None: {}
+        }
+    }
+    .Ok(compiler.finish("INSERT INTO " + SqlIdentifier(dialect, table) + " (" + names + ") VALUES " + groups))
+}
+
+struct InsertCells {
+    columns String
+    values String
+}
+
+methods sqlFilterCompiler {
+    fn insertCells(&self, $cells own collections.List<Cell>) InsertCells {
+        var pending = cells
+        var columns = ""
+        var values = ""
+        var separator = ""
+        while !pending.IsEmpty() {
+            match pending.PopFront() {
+                Some(cell): {
+                    const Cell { Column Value } = cell
+                    const placeholder = self.bind($Value)
+                    columns = columns + text.Copy(separator) + SqlIdentifier(self.dialect, Column)
+                    values = values + text.Copy(separator) + placeholder
+                    separator = ", "
+                }
+                None: {}
+            }
+        }
+        InsertCells { columns = columns values = values }
+    }
+
+    fn batchValues(
+        &self, &columns collections.List<String>, &row Row
+    ) Result<String, WriteError> {
+        if row.Len() != columns.Len() return .Err(.ColumnMismatch)
+        var used = collections.NewList<String>()
+        var values = ""
+        var separator = ""
+        var missing = false
+        while !columns.IsEmpty() {
+            match columns.PopFront() {
+                Some(name): {
+                    const field = row.Get(name)
+                    used.PushFront($name)
+                    match field {
+                        Some(value): {
+                            values = values + text.Copy(separator) + self.bind($value)
+                            separator = ", "
+                        }
+                        None: { missing = true }
+                    }
+                    if missing break
+                }
+                None: {}
+            }
+        }
+        while !used.IsEmpty() {
+            match used.PopFront() {
+                Some(name): columns.PushFront($name)
+                None: {}
+            }
+        }
+        if missing return .Err(.ColumnMismatch)
+        .Ok($values)
+    }
+}

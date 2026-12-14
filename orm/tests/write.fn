@@ -1,0 +1,43 @@
+package orm
+
+import std.collections
+
+test "UPDATE numbers changed values before predicates and retains SQL as data" {
+    var changes = NewRow()
+    changes.Set("name", Value { Kind = .Text Text = "O'Brien" })
+    const filter = Where(Condition {
+        Column = "id" Operator = .Equal Value = Value { Kind = .Integer Integer = 8 }
+    })
+    const result = CompileUpdate(.SQLServer, "users", $changes, $filter) else failure {
+        panic("could not compile update")
+    }
+    const SqlFragment { Text Parameters } = result
+    expect(Text == "UPDATE [users] SET [name] = @p1 WHERE [id] = @p2")
+    var bound = Parameters
+    expect(match bound.PopFront() { Some(value): value.Text == "O'Brien" None: false })
+    expect(match bound.PopFront() { Some(value): value.Integer == 8 None: false })
+    const remove = CompileDelete(.SQLite, "users", All())
+    expect(remove.Text == "DELETE FROM \"users\" WHERE 1 = 1")
+}
+
+test "batch insert aligns fields by name rather than row insertion order" {
+    var left = NewRow()
+    left.Set("id", Value { Kind = .Integer Integer = 1 })
+    left.Set("name", Value { Kind = .Text Text = "Ada" })
+    var right = NewRow()
+    right.Set("name", Value { Kind = .Text Text = "Lin" })
+    right.Set("id", Value { Kind = .Integer Integer = 2 })
+    var batch = collections.NewList<Row>()
+    batch.PushFront($right)
+    batch.PushFront($left)
+    const result = CompileInsertBatch(.PostgreSQL, "users", $batch) else failure {
+        panic("could not compile batch")
+    }
+    const SqlFragment { Text Parameters } = result
+    expect(Text == "INSERT INTO \"users\" (\"id\", \"name\") VALUES ($1, $2), ($3, $4)")
+    var bound = Parameters
+    expect(match bound.PopFront() { Some(value): value.Integer == 1 None: false })
+    expect(match bound.PopFront() { Some(value): value.Text == "Ada" None: false })
+    expect(match bound.PopFront() { Some(value): value.Integer == 2 None: false })
+    expect(match bound.PopFront() { Some(value): value.Text == "Lin" None: false })
+}

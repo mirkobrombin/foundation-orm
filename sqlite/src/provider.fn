@@ -62,37 +62,19 @@ struct Provider implements orm.Provider, orm.MigrationStore {
         &self, table String, $key orm.Value, $changes orm.Row
     ) Result<void, orm.StoreError> {
         if changes.IsEmpty() return .Ok
-        var cells = orm.TakeCells($changes)
-        var parameters = collections.NewList<orm.Value>()
-        var assignments = ""
-        var separator = ""
-        while !cells.IsEmpty() {
-            match cells.PopFront() {
-                Some(cell): {
-                    const orm.Cell { Column Value } = cell
-                    assignments = assignments + text.Copy(separator) + orm.SqlIdentifier(.SQLite, Column) + " = ?"
-                    parameters.PushFront($Value)
-                    separator = ", "
-                }
-                None: {}
-            }
+        const compiled = orm.CompileUpdate(.SQLite, table, $changes, self.keyFilter(table, $key)) else failure {
+            return .Err(.InvalidStatement)
         }
-        const primary = self.keyColumn(table)
-        const sql = "UPDATE " + orm.SqlIdentifier(.SQLite, table) + " SET " + assignments +
-            " WHERE " + orm.SqlIdentifier(.SQLite, primary) + " = ?"
-        parameters.PushFront($key)
-        self.run(sql, inOrder($parameters)) else failure { return .Err(failure) }
+        const orm.SqlFragment { Text Parameters } = compiled
+        self.run(Text, $Parameters) else failure { return .Err(failure) }
         if self.connection.Changes() == 0 return .Err(.MissingKey)
         .Ok
     }
 
     fn Delete(&self, table String, $key orm.Value) Result<void, orm.StoreError> {
-        const primary = self.keyColumn(table)
-        const sql = "DELETE FROM " + orm.SqlIdentifier(.SQLite, table) +
-            " WHERE " + orm.SqlIdentifier(.SQLite, primary) + " = ?"
-        var parameters = collections.NewList<orm.Value>()
-        parameters.PushFront($key)
-        self.run(sql, $parameters) else failure { return .Err(failure) }
+        const compiled = orm.CompileDelete(.SQLite, table, self.keyFilter(table, $key))
+        const orm.SqlFragment { Text Parameters } = compiled
+        self.run(Text, $Parameters) else failure { return .Err(failure) }
         if self.connection.Changes() == 0 return .Err(.MissingKey)
         .Ok
     }
@@ -125,30 +107,23 @@ struct Provider implements orm.Provider, orm.MigrationStore {
         }
     }
 
+    fn keyFilter(&self, table String, $key orm.Value) own orm.Filter {
+        orm.Where(orm.Condition { Column = self.keyColumn(table) Operator = .Equal Value = key })
+    }
+
     fn insertRow(&self, table String, $row orm.Row) Result<void, orm.StoreError> {
-        const source = orm.SqlIdentifier(.SQLite, table)
-        if row.IsEmpty() {
-            return self.Schema("INSERT INTO " + source + " DEFAULT VALUES")
+        const orm.SqlFragment { Text Parameters } = orm.CompileInsert(.SQLite, table, $row)
+        self.run(Text, $Parameters)
+    }
+
+    fn InsertBatch(
+        &self, table String, $rows own collections.List<orm.Row>
+    ) Result<void, orm.StoreError> {
+        const compiled = orm.CompileInsertBatch(.SQLite, table, $rows) else failure {
+            return .Err(.InvalidStatement)
         }
-        var cells = orm.TakeCells($row)
-        var parameters = collections.NewList<orm.Value>()
-        var columns = ""
-        var marks = ""
-        var separator = ""
-        while !cells.IsEmpty() {
-            match cells.PopFront() {
-                Some(cell): {
-                    const orm.Cell { Column Value } = cell
-                    columns = columns + text.Copy(separator) + orm.SqlIdentifier(.SQLite, Column)
-                    marks = marks + text.Copy(separator) + "?"
-                    parameters.PushFront($Value)
-                    separator = ", "
-                }
-                None: {}
-            }
-        }
-        const sql = "INSERT INTO " + source + " (" + columns + ") VALUES (" + marks + ")"
-        self.run(sql, inOrder($parameters))
+        const orm.SqlFragment { Text Parameters } = compiled
+        self.run(Text, $Parameters)
     }
 
     fn run(&self, sql String, $parameters own collections.List<orm.Value>) Result<void, orm.StoreError> {
