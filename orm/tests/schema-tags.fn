@@ -1,0 +1,38 @@
+package orm
+
+test "column tags resolve defaults flags and multiple memberships from model metadata" {
+    const mapped = match MapColumn("users", "HTTPStatus", .Integer,
+        "column:response_code;nullable;computed;version;default:200;type:bigint;index:lookup:2,short;unique") {
+        Some(column): column
+        None: { panic("mapped column missing") }
+    }
+    expect(DefaultColumnName("HTTPStatus") == "http_status")
+    expect(DefaultColumnName("Birth date-time") == "birth_date_time")
+    expect(mapped.Column.Definition.Name == "response_code" && mapped.Column.Definition.SqlType == "bigint")
+    expect(mapped.Column.Definition.Computed && mapped.Column.Definition.Nullable && mapped.Version)
+    expect(mapped.Column.Definition.Default == "200" && mapped.Indexes.Len() == 3)
+    expect(match MapColumn("users", "Ignored", .Text, "-") { Some(column): false None: true })
+}
+
+test "SQL override survives snapshot re-diff and maps to PostgreSQL native type" {
+    const empty [0]ColumnDef = []
+    const fields = [ColumnDef { Name = "logged_at" Type = .Text SqlType = "timestamp" }]
+    const encoded = EncodeSnapshot("events", fields) else failure { panic("cannot write snapshot") }
+    const decoded = DecodeSnapshot(encoded) else failure { panic("cannot read snapshot") }
+    const TableMigration { Table as unchangedTable Change as unchanged Indexes as unchangedIndexes } = PlanSnapshot($decoded, fields)
+    expect(unchangedTable == "events" && unchangedIndexes.IsEmpty())
+    expect(match unchanged { Unchanged: true _: false })
+    const plan = PlanTable("events", empty, fields)
+    const compiled = CompileMigration(.PostgreSQL, $plan) else failure { panic("cannot render DDL") }
+    var sql = compiled
+    expect(match sql.PopFront() {
+        Some(text): text == "CREATE TABLE IF NOT EXISTS \"events\" (\n  \"logged_at\" TIMESTAMPTZ NOT NULL\n)"
+        None: false
+    })
+    const previous = DecodeSnapshot("{\"version\":1,\"table\":\"events\",\"columns\":[[\"logged_at\",1,false,false,false,false,\"\"]]}") else failure {
+        panic("legacy column record was rejected")
+    }
+    const TableMigration { Table as changedTable Change as changed Indexes as changedIndexes } = PlanSnapshot($previous, fields)
+    expect(changedTable == "events" && changedIndexes.IsEmpty())
+    expect(match changed { Alter(ops): ops.Len() == 1 _: false })
+}

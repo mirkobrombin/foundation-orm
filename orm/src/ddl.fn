@@ -109,7 +109,7 @@ fn createTable(
 
 fn columnDdl(dialect SqlDialect, column ColumnDef, inlineKey bool) Result<String, DdlError> {
     const identity = identityClause(dialect, column) else failure { return .Err(failure) }
-    const sqlType = columnSqlType(dialect, column.Type, column.AutoIncrement)
+    const sqlType = resolvedColumnType(dialect, column, column.AutoIncrement)
     var rendered = SqlIdentifier(dialect, column.Name) + " " + sqlType
     match dialect {
         SQLite: {}
@@ -145,6 +145,45 @@ fn identityClause(dialect SqlDialect, column ColumnDef) Result<String, DdlError>
     }
 }
 
+fn resolvedColumnType(dialect SqlDialect, column ColumnDef, autoIncrement bool) String {
+    if column.SqlType == "" return columnSqlType(dialect, column.Type, autoIncrement)
+    const declared = upperSqlType(column.SqlType)
+    match dialect {
+        PostgreSQL: {
+            if autoIncrement {
+                if declared == "BIGINT" return "BIGSERIAL"
+                if declared == "SMALLINT" return "SMALLSERIAL"
+                return "SERIAL"
+            }
+            if declared == "TIMESTAMP" || declared == "DATETIME" return "TIMESTAMPTZ"
+            if declared == "BLOB" return "BYTEA"
+            declared
+        }
+        _: declared
+    }
+}
+
+fn upperSqlType(value String) String {
+    var rendered = ""
+    var start u64 = 0
+    var index u64 = 0
+    const end = text.ByteLen(value)
+    while index < end {
+        const byte = byteOrZero(value, index)
+        if asciiLower(byte) {
+            const prefix = text.Slice(value, start, index) else failure { return text.Copy(value) }
+            const letter = text.Slice("ABCDEFGHIJKLMNOPQRSTUVWXYZ", byte - 97, byte - 96) else failure {
+                return text.Copy(value)
+            }
+            rendered = rendered + prefix + letter
+            start = index + 1
+        }
+        index += 1
+    }
+    const tail = text.Slice(value, start, end) else failure { return text.Copy(value) }
+    rendered + tail
+}
+
 fn columnSqlType(dialect SqlDialect, kind ColumnType, autoIncrement bool) String {
     match kind {
         Integer: match dialect {
@@ -169,7 +208,7 @@ fn alterTable(dialect SqlDialect, table String, $change MigrationOp) Result<Stri
         DropColumn(name): .Ok(prefix + " DROP COLUMN " + SqlIdentifier(dialect, name))
         AlterColumn(column): {
             const field = SqlIdentifier(dialect, column.Name)
-            const sqlType = columnSqlType(dialect, column.Type, false)
+            const sqlType = resolvedColumnType(dialect, column, false)
             match dialect {
                 SQLite: .Err(.RebuildRequired)
                 PostgreSQL: {

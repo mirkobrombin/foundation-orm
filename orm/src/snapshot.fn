@@ -23,6 +23,9 @@ fn encodeColumn(definition ColumnDef) json.Value {
     values.Add(.Bool(definition.Nullable))
     values.Add(.Bool(definition.Computed))
     values.Add(.Text(text.Copy(definition.Default)))
+    if definition.SqlType != "" {
+        values.Add(.Text(text.Copy(definition.SqlType)))
+    }
     .Array($values)
 }
 
@@ -32,7 +35,7 @@ fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
         _: { return .Err(.InvalidSchema) }
     }
     var items = encoded
-    if items.Len() != 7 return .Err(.InvalidSchema)
+    if items.Len() != 7 && items.Len() != 8 return .Err(.InvalidSchema)
     const name = takeText(&items) else failure { return .Err(failure) }
     const kind = match items.PopFront() {
         Some(code): match code {
@@ -50,6 +53,11 @@ fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
     const nullable = takeBool(&items) else failure { return .Err(failure) }
     const computed = takeBool(&items) else failure { return .Err(failure) }
     const defaultValue = takeText(&items) else failure { return .Err(failure) }
+    var sqlType = ""
+    if items.Len() == 1 {
+        const declared = takeText(&items) else failure { return .Err(failure) }
+        sqlType = declared
+    }
     .Ok(ColumnDef {
         Name = name
         Type = kind
@@ -58,6 +66,7 @@ fn decodeColumn($value json.Value) Result<ColumnDef, SnapshotError> {
         Nullable = nullable
         Computed = computed
         Default = defaultValue
+        SqlType = sqlType
     })
 }
 

@@ -18,6 +18,7 @@ struct ColumnDef {
     Nullable bool = false
     Computed bool = false
     Default String = ""
+    SqlType String = ""
 
     fn Copy(self) ColumnDef {
         ColumnDef {
@@ -28,6 +29,7 @@ struct ColumnDef {
             Nullable = self.Nullable
             Computed = self.Computed
             Default = text.Copy(self.Default)
+            SqlType = text.Copy(self.SqlType)
         }
     }
 
@@ -35,7 +37,7 @@ struct ColumnDef {
         self.Name == other.Name && columnTypeCode(self.Type) == columnTypeCode(other.Type) &&
             self.PrimaryKey == other.PrimaryKey && self.AutoIncrement == other.AutoIncrement &&
             self.Nullable == other.Nullable && self.Computed == other.Computed &&
-            self.Default == other.Default
+            self.Default == other.Default && self.SqlType == other.SqlType
     }
 }
 

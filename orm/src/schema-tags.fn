@@ -1,0 +1,138 @@
+package orm
+
+import std.collections
+import std.text
+
+enum StorageMode {
+    Scalar
+    Json
+    Vector
+    Owned
+}
+
+struct ColumnMapping {
+    Column ModelColumn
+    Storage StorageMode = .Scalar
+    TableOverride String = ""
+    Discriminator String = ""
+    Version bool = false
+    OwnedPrefix String = ""
+    Indexes own collections.List<IndexMember>
+}
+
+// Interprets an explicit model's db tag using the Wormhole column conventions.
+fn MapColumn(table String, member String, kind ColumnType, tag String) Option<ColumnMapping> {
+    if tag == "-" return .None
+    var mapping = ColumnMapping {
+        Column = ModelColumn {
+            Member = text.Copy(member)
+            Definition = ColumnDef { Name = DefaultColumnName(member) Type = kind }
+        }
+        Indexes = collections.NewList<IndexMember>()
+    }
+    visitColumnTags(&mapping, table, tag, false)
+    visitColumnTags(&mapping, table, tag, true)
+    .Some($mapping)
+}
+
+fn visitColumnTags(&mapping ColumnMapping, table String, tag String, indexes bool) void {
+    var rest = text.Copy(tag)
+    while rest != "" {
+        const delimiter = match text.Find(rest, ";") { Some(offset): offset None: text.ByteLen(rest) }
+        const item = text.Slice(rest, 0, delimiter) else failure { return }
+        const equal = match text.Find(item, ":") { Some(offset): offset None: text.ByteLen(item) }
+        const name = text.Slice(item, 0, equal) else failure { return }
+        const data = text.Slice(item, afterDelimiter(equal, text.ByteLen(item)), text.ByteLen(item)) else failure { return }
+        if indexes {
+            applyIndexTag(&mapping, table, name, data)
+        } else {
+            applyColumnTag(&mapping, name, data)
+        }
+        const remaining = text.Slice(rest, afterDelimiter(delimiter, text.ByteLen(rest)), text.ByteLen(rest)) else failure { return }
+        rest = remaining
+    }
+}
+
+fn afterDelimiter(at u64, length u64) u64 {
+    if at == length return at
+    at + 1
+}
+
+fn applyColumnTag(&mapping ColumnMapping, name String, value String) void {
+    if name == "column" && value != "" { mapping.Column.Definition.Name = text.Copy(value) }
+    if name == "primary_key" { mapping.Column.Definition.PrimaryKey = true }
+    if name == "auto_increment" { mapping.Column.Definition.AutoIncrement = true }
+    if name == "nullable" { mapping.Column.Definition.Nullable = true }
+    if name == "computed" { mapping.Column.Definition.Computed = true }
+    if name == "default" { mapping.Column.Definition.Default = text.Copy(value) }
+    if name == "type" { mapping.Column.Definition.SqlType = text.Copy(value) }
+    if name == "table" { mapping.TableOverride = text.Copy(value) }
+    if name == "discriminator" { mapping.Discriminator = text.Copy(value) }
+    if name == "version" { mapping.Version = columnTypeCode(mapping.Column.Definition.Type) == 0 }
+    if name == "json" { mapping.Storage = .Json }
+    if name == "vector" && (match mapping.Storage { Json: false _: true }) { mapping.Storage = .Vector }
+    if name == "owned" && (match mapping.Storage { Scalar: true _: false }) { mapping.Storage = .Owned }
+    if name == "prefix" { mapping.OwnedPrefix = text.Copy(value) }
+}
+
+fn applyIndexTag(&mapping ColumnMapping, table String, name String, value String) void {
+    if name != "index" && name != "unique" && name != "unique_index" return
+    const unique = name != "index"
+    var rest = text.Copy(value)
+    while true {
+        const delimiter = match text.Find(rest, ",") { Some(offset): offset None: text.ByteLen(rest) }
+        const piece = text.Slice(rest, 0, delimiter) else failure { return }
+        const spec = ParseIndexSpec(piece)
+        const column = text.Copy(mapping.Column.Definition.Name)
+        const indexName = IndexName(table, column, spec.Name, unique)
+        mapping.Indexes.PushFront(IndexMember {
+            Name = indexName Column = column Position = spec.Position Unique = unique
+        })
+        if delimiter == text.ByteLen(rest) return
+        const remaining = text.Slice(rest, delimiter + 1, text.ByteLen(rest)) else failure { return }
+        rest = remaining
+    }
+}
+
+// Applies Wormhole's word, acronym and separator convention to Foundation identifiers.
+fn DefaultColumnName(member String) String {
+    var rendered = ""
+    var start u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(member)
+    while index < length {
+        const byte = byteOrZero(member, index)
+        const upper = byte >= 65 && byte <= 90
+        if upper || byte == 32 || byte == 45 {
+            const prefix = text.Slice(member, start, index) else failure { return text.Copy(member) }
+            rendered = rendered + prefix
+            if upper {
+                if index > 0 && (asciiLower(byteOrZero(member, index - 1)) ||
+                    (index + 1 < length && asciiLower(byteOrZero(member, index + 1)))) {
+                    rendered = rendered + "_"
+                }
+                rendered = rendered + lowercaseLetter(byte)
+            } else {
+                rendered = rendered + "_"
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+    const tail = text.Slice(member, start, length) else failure { return text.Copy(member) }
+    rendered + tail
+}
+
+fn byteOrZero(value String, offset u64) u64 {
+    const byte = text.ByteAt(value, offset) else failure { return 0 }
+    byte
+}
+
+fn asciiLower(byte u64) bool {
+    byte >= 97 && byte <= 122
+}
+
+fn lowercaseLetter(byte u64) String {
+    const letter = text.Slice("abcdefghijklmnopqrstuvwxyz", byte - 65, byte - 64) else failure { return "" }
+    letter
+}
