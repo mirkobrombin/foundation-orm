@@ -102,4 +102,16 @@ test "SQL Server rolls back partial migrations and guards replay with durable hi
     provider.Insert("sqlserver_migration_fixture", orm.Value { Kind = .Integer Integer = 1 }, orm.NewRow()) else {
         panic("cannot insert after migration replay")
     }
+    var inverse = collections.NewList<orm.TableMigration>()
+    inverse.PushFront(orm.PlanTable("sqlserver_migration_fixture", after, empty))
+    var downs = collections.NewList<orm.MigrationFile>()
+    downs.PushFront(orm.MigrationFile { Id = "sqlserver_fixture_001" Tables = inverse })
+    const reverted = orm.RevertLatestMigration(&provider, $downs) else { panic("cannot revert SQL Server migration") }
+    expect(match reverted { Some(id): id == "sqlserver_fixture_001" None: false })
+    var restored = collections.NewList<orm.TableMigration>()
+    restored.PushFront(orm.PlanTable("sqlserver_migration_fixture", empty, after))
+    const reapplied = orm.ApplyMigration(&provider, "sqlserver_fixture_001", $restored) else {
+        panic("cannot reapply reverted SQL Server migration")
+    }
+    expect(reapplied)
 }
