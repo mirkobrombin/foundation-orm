@@ -74,10 +74,10 @@ subqueries, and applies supported DDL with transactional migration history.
 Use `Upsert` to insert a row or update selected columns on a specified unique
 key conflict.
 
-PostgreSQL, MySQL and MongoDB have native integration suites. SQL Server has
-compiler coverage and a live migration fixture gated by `ORM_SQLSERVER_ODBC`.
-Live SQL Server qualification remains pending. Slipstream WAL compatibility is
-deferred.
+PostgreSQL, MySQL, MongoDB and SQL Server have native integration suites.
+SQL Server CI runs on SQL Server 2022 Developer through FreeTDS. Set
+`ORM_SQLSERVER_ODBC` to run the cases against a test database. Slipstream WAL
+compatibility is deferred.
 
 MySQL DDL can commit before a later step fails. A failed migration keeps the
 previously executed DDL, and the runner records history only after all steps
