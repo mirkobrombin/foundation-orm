@@ -1,0 +1,55 @@
+package orm.odbc
+
+import orm
+import std.env
+
+test "SQL Server ODBC handles identity, binary values, guarded rollback, and MERGE" {
+    const configured = env.Get("ORM_SQLSERVER_ODBC") else { panic("cannot read the SQL Server fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenSQLServer(options) else { panic("cannot open the native SQL Server fixture") }
+    var provider = opened
+    provider.Schema("CREATE TABLE #identity_items (id BIGINT IDENTITY PRIMARY KEY, label NVARCHAR(100), " +
+        "payload VARBINARY(16), version BIGINT NOT NULL DEFAULT 1)") else { panic("cannot create identity table") }
+    var data = orm.NewRow()
+    data.Set("label", orm.Value { Kind = .Text Text = "a'b" })
+    data.Set("payload", orm.Value { Kind = .Binary Text = "AP8=" })
+    const key = provider.InsertGenerated("#identity_items", "id", $data) else { panic("cannot insert identity row") }
+    expect(match key.Kind { Integer: key.Integer > 0 _: false })
+    provider.Begin() else { panic("cannot begin guarded update") }
+    var changes = orm.NewRow()
+    changes.Set("label", orm.Value { Kind = .Text Text = "changed" })
+    const next = provider.UpdateVersioned("#identity_items", key.Copy(), "version", 1, $changes) else {
+        panic("cannot apply guarded update")
+    }
+    expect(next == 2)
+    provider.Rollback() else { panic("cannot roll back guarded update") }
+    const observed = provider.Find("#identity_items", key.Copy()) else { panic("cannot read identity row") }
+    var row = match observed { Some(value): value None: { panic("identity row missing") } }
+    expect(match row.Get("label") { Some(value): value.Text == "a'b" None: false })
+    expect(match row.Get("payload") { Some(value): value.Text == "AP8=" None: false })
+    expect(match row.Get("version") { Some(value): value.Integer == 1 None: false })
+
+    provider.Schema("CREATE TABLE #scores (id BIGINT PRIMARY KEY, score BIGINT)") else { panic("cannot create scores") }
+    const inserted = provider.Upsert("#scores", serverScore(1, 5), ["id"], ["score"]) else {
+        panic("cannot run MERGE insert")
+    }
+    const updated = provider.Upsert("#scores", serverScore(1, 8), ["id"], ["score"]) else {
+        panic("cannot run MERGE update")
+    }
+    expect(inserted == 1 && updated == 1)
+    const found = provider.Find("#scores", orm.Value { Kind = .Integer Integer = 1 }) else {
+        panic("cannot read after MERGE")
+    }
+    var score = match found { Some(item): item None: { panic("MERGE row missing") } }
+    expect(match score.Get("score") { Some(value): value.Integer == 8 None: false })
+}
+
+fn serverScore(id i64, score i64) orm.Row {
+    var values = orm.NewRow()
+    values.Set("id", orm.Value { Kind = .Integer Integer = id })
+    values.Set("score", orm.Value { Kind = .Integer Integer = score })
+    values
+}
