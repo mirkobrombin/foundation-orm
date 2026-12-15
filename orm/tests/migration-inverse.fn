@@ -1,0 +1,46 @@
+package orm
+
+import std.collections
+import std.text
+
+test "reversible manifests preserve up operations and serialize only computable down steps" {
+    const empty [0]ColumnDef = []
+    const id = [ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    const target = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "label" Type = .Text }
+    ]
+    var tables = collections.NewList<TableMigration>()
+    tables.PushFront(PlanTable("removed", id, empty))
+    tables.PushFront(PlanTable("kept", id, target))
+    tables.PushFront(PlanTable("created", empty, id))
+    const reversible = BuildReversibleMigration(MigrationFile { Id = "001" Tables = tables })
+    const encoded = EncodeReversibleMigrationFile($reversible) else { panic("cannot write reversible file") }
+    expect(text.Contains(encoded, "orm.migration/v2"))
+    const file = DecodeReversibleMigrationFile(encoded) else { panic("cannot read reversible file") }
+    const ReversibleMigrationFile { Up Down } = file
+    expect(Up.Id == "001" && Up.Tables.Len() == 3)
+    var reverse = match Down { Some(value): value None: { panic("missing down operations") } }
+    expect(reverse.Len() == 2)
+    const first = match reverse.PopFront() { Some(value): value None: { panic("missing inverse column operation") } }
+    const firstSql = CompileMigration(.SQLite, $first) else { panic("cannot compile inverse column operation") }
+    var statements = firstSql
+    expect(match statements.PopFront() {
+        Some(statement): text.Contains(statement, "DROP COLUMN") && text.Contains(statement, "label")
+        None: false
+    })
+    const second = match reverse.PopFront() { Some(value): value None: { panic("missing inverse table operation") } }
+    const secondSql = CompileMigration(.SQLite, $second) else { panic("cannot compile inverse table operation") }
+    var drops = secondSql
+    expect(match drops.PopFront() {
+        Some(statement): text.Contains(statement, "DROP TABLE") && text.Contains(statement, "created")
+        None: false
+    })
+    const forward = DecodeMigrationFile(encoded) else { panic("normal upgrade reader rejected reversible file") }
+    expect(forward.Tables.Len() == 3)
+    const legacy = DecodeReversibleMigrationFile("[\"orm.migration/v1\",\"000\",[]]") else {
+        panic("reversible reader rejected legacy file")
+    }
+    const ReversibleMigrationFile { Up as latest Down as legacyDown } = legacy
+    expect(match legacyDown { None: true Some(value): false })
+}

@@ -52,6 +52,18 @@ test "MySQL migration history guards replay while failed DDL keeps earlier chang
         Ok(row): match row { Some(found): true None: false }
         Err(error): false
     })
+    var inverse = collections.NewList<orm.TableMigration>()
+    inverse.PushFront(orm.PlanTable("mysql_migration_fixture", after, noColumns))
+    var downs = collections.NewList<orm.MigrationFile>()
+    downs.PushFront(orm.MigrationFile { Id = "mysql_fixture_001" Tables = inverse })
+    const reverted = orm.RevertLatestMigration(&provider, $downs) else { panic("cannot revert MySQL migration") }
+    expect(match reverted { Some(id): id == "mysql_fixture_001" None: false })
+    var restored = collections.NewList<orm.TableMigration>()
+    restored.PushFront(orm.PlanTable("mysql_migration_fixture", noColumns, after))
+    const reapplied = orm.ApplyMigration(&provider, "mysql_fixture_001", $restored) else {
+        panic("cannot reapply reverted migration")
+    }
+    expect(reapplied)
 }
 
 test "SQL Server rolls back partial migrations and guards replay with durable history" {

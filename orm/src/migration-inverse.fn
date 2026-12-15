@@ -1,0 +1,87 @@
+package orm
+
+import std.collections
+import std.text
+
+struct TableInverse {
+    Up TableChange
+    Down TableChange
+}
+
+fn BuildReversibleMigration($file MigrationFile) ReversibleMigrationFile {
+    const MigrationFile { Id Tables } = file
+    var pending = Tables
+    var up = collections.NewList<TableMigration>()
+    var down = collections.NewList<TableMigration>()
+    while !pending.IsEmpty() {
+        const table = match pending.PopFront() { Some(value): value None: { break } }
+        const TableMigration { Table Change Indexes } = table
+        var indexOps = Indexes
+        var originalIndexes = collections.NewList<IndexOp>()
+        var removedIndexes = collections.NewList<IndexOp>()
+        while !indexOps.IsEmpty() {
+            match indexOps.PopFront() {
+                Some(operation): match operation {
+                    CreateIndex(index): {
+                        removedIndexes.PushFront(.DropIndex(text.Copy(index.Name)))
+                        originalIndexes.PushFront(.CreateIndex($index))
+                    }
+                    DropIndex(name): originalIndexes.PushFront(.DropIndex($name))
+                }
+                None: {}
+            }
+        }
+        const inverse = inverseTableChange($Change)
+        const TableInverse { Up as forward Down as reverse } = inverse
+        const reverted Option<TableMigration> = match reverse {
+            Drop: .Some(TableMigration {
+                Table = text.Copy(Table) Change = .Drop Indexes = collections.NewList<IndexOp>()
+            })
+            Alter(columns): .Some(TableMigration {
+                Table = text.Copy(Table) Change = .Alter($columns) Indexes = removedIndexes
+            })
+            Unchanged: {
+                if removedIndexes.IsEmpty() {.None } else {
+                    .Some(TableMigration {
+                        Table = text.Copy(Table) Change = .Unchanged Indexes = removedIndexes
+                    })
+                }
+            }
+            _: .None
+        }
+        match reverted {
+            Some(plan): down.PushFront($plan)
+            None: {}
+        }
+        up.PushFront(TableMigration { Table = Table Change = forward Indexes = inSqlOrder($originalIndexes) })
+    }
+    ReversibleMigrationFile { Up = MigrationFile { Id = Id Tables = inSqlOrder($up) } Down = .Some($down) }
+}
+
+fn inverseTableChange($change TableChange) TableInverse {
+    match change {
+        Create(columns): TableInverse { Up = .Create($columns) Down = .Drop }
+        Drop: TableInverse { Up = .Drop Down = .Unchanged }
+        Unchanged: TableInverse { Up = .Unchanged Down = .Unchanged }
+        Alter(operations): {
+            var pending = operations
+            var up = collections.NewList<MigrationOp>()
+            var down = collections.NewList<MigrationOp>()
+            while !pending.IsEmpty() {
+                match pending.PopFront() {
+                    Some(operation): match operation {
+                        AddColumn(column): {
+                            down.PushFront(.DropColumn(text.Copy(column.Name)))
+                            up.PushFront(.AddColumn($column))
+                        }
+                        AlterColumn(column): up.PushFront(.AlterColumn($column))
+                        DropColumn(name): up.PushFront(.DropColumn($name))
+                    }
+                    None: {}
+                }
+            }
+            const reverse TableChange = if down.IsEmpty() {.Unchanged } else {.Alter($down) }
+            TableInverse { Up = .Alter(inSqlOrder($up)) Down = reverse }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 package orm
 
 import std.collections
+import std.text
 
 enum MigrationError {
     BeginFailed
@@ -17,6 +18,10 @@ contract MigrationStore {
     fn RecordMigration(&self, id String) Result<void, MigrationError>
     fn CommitMigration(&self) Result<void, MigrationError>
     fn RollbackMigration(&self) void
+}
+
+contract ReversibleMigrationStore extends MigrationStore {
+    fn RemoveMigration(&self, id String) Result<void, MigrationError>
 }
 
 // Applies one code-first migration and records it in the same transaction.
@@ -57,4 +62,49 @@ fn ApplyMigration(
         return .Err(failure)
     }
     .Ok(true)
+}
+
+// Each file supplies explicit down operations for its migration ID.
+fn RevertLatestMigration(
+    &store ReversibleMigrationStore, $downPlans own collections.List<MigrationFile>
+) Result<Option<String>, MigrationError> {
+    if downPlans.IsEmpty() return .Ok(.None)
+    var pending = collections.Sort<MigrationFile>($downPlans, newestMigrationFirst)
+    store.BeginMigration() else failure { return .Err(failure) }
+    while !pending.IsEmpty() {
+        const file = match pending.PopFront() { Some(value): value None: { break } }
+        const MigrationFile { Id Tables } = file
+        const applied = store.HasMigration(Id) else failure {
+            store.RollbackMigration()
+            return .Err(failure)
+        }
+        if !applied continue
+        var changes = Tables
+        while !changes.IsEmpty() {
+            match changes.PopFront() {
+                Some(migration): {
+                    store.ApplyTable($migration) else failure {
+                        store.RollbackMigration()
+                        return .Err(failure)
+                    }
+                }
+                None: {}
+            }
+        }
+        store.RemoveMigration(Id) else failure {
+            store.RollbackMigration()
+            return .Err(failure)
+        }
+        store.CommitMigration() else failure {
+            store.RollbackMigration()
+            return .Err(failure)
+        }
+        return .Ok(.Some($Id))
+    }
+    store.RollbackMigration()
+    .Ok(.None)
+}
+
+fn newestMigrationFirst(left MigrationFile, right MigrationFile) i32 {
+    text.Compare(right.Id, left.Id)
 }

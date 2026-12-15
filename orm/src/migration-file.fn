@@ -13,44 +13,87 @@ struct MigrationFile {
     Tables own collections.List<TableMigration>
 }
 
+struct ReversibleMigrationFile {
+    Up MigrationFile
+    Down Option<own collections.List<TableMigration>> = .None
+}
+
 fn EncodeMigrationFile($file MigrationFile) Result<String, SnapshotError> {
-    const MigrationFile { Id Tables } = file
+    EncodeReversibleMigrationFile(ReversibleMigrationFile { Up = file })
+}
+
+fn EncodeReversibleMigrationFile($file ReversibleMigrationFile) Result<String, SnapshotError> {
+    const ReversibleMigrationFile { Up Down } = file
+    const MigrationFile { Id Tables } = Up
     if Id == "" return .Err(.InvalidSchema)
     var envelope = json.NewArray()
-    envelope.Add(.Text("orm.migration/v1"))
-    envelope.Add(.Text($Id))
-    var changes = json.NewArray()
-    var tables = Tables
-    while !tables.IsEmpty() {
-        match tables.PopFront() {
-            Some(table): changes.Add(encodeTableMigration($table))
-            None: {}
+    match Down {
+        Some(changes): {
+            envelope.Add(.Text("orm.migration/v2"))
+            envelope.Add(.Text($Id))
+            envelope.Add(.Array(encodeMigrationTables($Tables)))
+            envelope.Add(.Array(encodeMigrationTables($changes)))
+        }
+        None: {
+            envelope.Add(.Text("orm.migration/v1"))
+            envelope.Add(.Text($Id))
+            envelope.Add(.Array(encodeMigrationTables($Tables)))
         }
     }
-    envelope.Add(.Array($changes))
     const encoded = json.Stringify(.Array($envelope)) else failure { return .Err(.Encode(failure)) }
     .Ok($encoded)
 }
 
+fn encodeMigrationTables($tables own collections.List<TableMigration>) own json.Array {
+    var changes = json.NewArray()
+    var pending = tables
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(table): changes.Add(encodeTableMigration($table))
+            None: {}
+        }
+    }
+    changes
+}
+
 fn DecodeMigrationFile(source String) Result<MigrationFile, SnapshotError> {
+    const file = DecodeReversibleMigrationFile(source) else failure { return .Err(failure) }
+    const ReversibleMigrationFile { Up Down } = file
+    .Ok($Up)
+}
+
+fn DecodeReversibleMigrationFile(source String) Result<ReversibleMigrationFile, SnapshotError> {
     const value = json.Parse(source) else failure { return .Err(.Parse(failure)) }
     var envelope = match value {
         Array(items): items
         _: { return .Err(.InvalidSchema) }
     }
-    if envelope.Len() != 3 return .Err(.InvalidSchema)
     const version = takeText(&envelope) else failure { return .Err(failure) }
     const id = takeText(&envelope) else failure { return .Err(failure) }
-    if version != "orm.migration/v1" || id == "" return .Err(.InvalidSchema)
+    if id == "" return .Err(.InvalidSchema)
+    if version != "orm.migration/v1" && version != "orm.migration/v2" return .Err(.InvalidSchema)
+    const arity u64 = if version == "orm.migration/v2" { 2 } else { 1 }
+    if envelope.Len() != arity return .Err(.InvalidSchema)
     const encoded = takeMigrationArray(&envelope) else failure { return .Err(failure) }
-    var changes = encoded
+    const up = decodeMigrationTables($encoded) else failure { return .Err(failure) }
+    var down Option<own collections.List<TableMigration>> = .None
+    if arity == 2 {
+        const inverse = takeMigrationArray(&envelope) else failure { return .Err(failure) }
+        const tables = decodeMigrationTables($inverse) else failure { return .Err(failure) }
+        down = .Some($tables)
+    }
+    .Ok(ReversibleMigrationFile { Up = MigrationFile { Id = id Tables = up } Down = down })
+}
+
+fn decodeMigrationTables($values own json.Array) Result<own collections.List<TableMigration>, SnapshotError> {
+    var changes = values
     var reversed = collections.NewList<TableMigration>()
     while changes.Len() > 0 {
         const entry = takeMigrationArray(&changes) else failure { return .Err(failure) }
         const table = decodeTableMigration($entry) else failure { return .Err(failure) }
         reversed.PushFront($table)
     }
-    .Ok(MigrationFile { Id = id Tables = inSqlOrder($reversed) })
+    .Ok(inSqlOrder($reversed))
 }
 
 fn WriteMigrationFile(path String, $file MigrationFile, limit u64) Result<void, SnapshotError> {
@@ -62,6 +105,17 @@ fn WriteMigrationFile(path String, $file MigrationFile, limit u64) Result<void, 
 fn ReadMigrationFile(path String, limit u64) Result<MigrationFile, SnapshotError> {
     const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
     DecodeMigrationFile(source)
+}
+
+fn WriteReversibleMigrationFile(path String, $file ReversibleMigrationFile, limit u64) Result<void, SnapshotError> {
+    const encoded = EncodeReversibleMigrationFile($file) else failure { return .Err(failure) }
+    fs.WriteTextAtomic(path, encoded, limit) else failure { return .Err(.Write(failure)) }
+    .Ok
+}
+
+fn ReadReversibleMigrationFile(path String, limit u64) Result<ReversibleMigrationFile, SnapshotError> {
+    const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    DecodeReversibleMigrationFile(source)
 }
 
 fn encodeTableMigration($table TableMigration) json.Value {

@@ -51,6 +51,16 @@ methods Provider {
         .Ok
     }
 
+    fn RemoveMigration(&self, id String) Result<void, orm.MigrationError> {
+        if self.transactionState() != 2 return .Err(.HistoryFailed)
+        const filter = orm.Where(orm.Condition {
+            Column = "migration_id" Operator = .Equal Value = orm.Value { Kind = .Text Text = text.Copy(id) }
+        })
+        const removed = self.DeleteWhere("_wormhole_migrations_history", $filter) else { return .Err(.HistoryFailed) }
+        if removed != 1 return .Err(.HistoryFailed)
+        .Ok
+    }
+
     fn RollbackMigration(&self) void {
         const state = self.transactionState()
         if state == 2 || state == 3 {

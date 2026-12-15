@@ -55,6 +55,15 @@ methods Provider {
         .Ok
     }
 
+    fn RemoveMigration(&self, id String) Result<void, orm.MigrationError> {
+        if !self.transaction return .Err(.HistoryFailed)
+        const sql = "DELETE FROM \"_wormhole_migrations_history\" WHERE \"migration_id\" = ?"
+        var parameters = collections.NewList<orm.Value>()
+        parameters.PushFront(orm.Value { Kind = .Text Text = text.Copy(id) })
+        self.run(sql, $parameters) else { return .Err(.HistoryFailed) }
+        .Ok
+    }
+
     fn RollbackMigration(&self) void {
         if self.transaction {
             discard self.Rollback()

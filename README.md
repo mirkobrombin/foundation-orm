@@ -123,6 +123,11 @@ order supplied:
 ```
 
 Each migration file has its own transaction and history entry.
+Generated files store up operations and the down operations the generator can
+derive. Down can remove added tables, columns, and indexes. Renames, drops,
+and data changes may require an explicit down plan. Read the down plans with
+`ReadReversibleMigrationFile` and pass their migration IDs and operations to
+`RevertLatestMigration` to revert the latest applied migration.
 
 Diff a whole project with
 `./orm-bin migrations add --schema-set 002_schema before-models after-models 002_schema.json`.

@@ -1,0 +1,55 @@
+package orm.sqlite
+
+import orm
+import std.collections
+import std.text
+
+test "SQLite rolls back the latest applied migration and allows it to be applied again" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open SQLite") }
+    var provider = opened
+    const empty [0]orm.ColumnDef = []
+    const columns = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    var first = collections.NewList<orm.TableMigration>()
+    first.PushFront(orm.PlanTable("first_table", empty, columns))
+    var second = collections.NewList<orm.TableMigration>()
+    second.PushFront(orm.PlanTable("second_table", empty, columns))
+    const firstApplied = orm.ApplyMigration(&provider, "001", $first) else { panic("cannot apply first migration") }
+    const secondApplied = orm.ApplyMigration(&provider, "002", $second) else { panic("cannot apply second migration") }
+    expect(firstApplied && secondApplied)
+
+    var failing = collections.NewList<orm.TableMigration>()
+    failing.PushFront(orm.PlanTable("missing_table", columns, [
+                orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+                orm.ColumnDef { Name = "label" Type = .Text }
+            ]))
+    failing.PushFront(orm.PlanTable("second_table", columns, empty))
+    var broken = collections.NewList<orm.MigrationFile>()
+    broken.PushFront(orm.MigrationFile { Id = "002" Tables = failing })
+    expect(match orm.RevertLatestMigration(&provider, $broken) {
+        Err(failure): match failure { ApplyFailed: true _: false }
+        Ok(done): false
+    })
+    var all = orm.All()
+    const table = provider.Execute("second_table", &all, orm.Page {}) else { panic("down left the table dropped") }
+    expect(table.IsEmpty())
+
+    var down = collections.NewList<orm.MigrationFile>()
+    down.PushFront(dropFixture("002", "second_table", columns))
+    down.PushFront(dropFixture("003", "missing_table", columns))
+    down.PushFront(dropFixture("001", "first_table", columns))
+    const reverted = orm.RevertLatestMigration(&provider, $down) else { panic("down failed") }
+    expect(match reverted { Some(id): id == "002" None: false })
+    var replay = collections.NewList<orm.TableMigration>()
+    replay.PushFront(orm.PlanTable("second_table", empty, columns))
+    const replayed = orm.ApplyMigration(&provider, "002", $replay) else { panic("reapplying failed") }
+    expect(replayed)
+    const preserved = provider.Execute("first_table", &all, orm.Page {}) else { panic("down dropped the earlier migration") }
+    expect(preserved.IsEmpty())
+}
+
+fn dropFixture(id String, table String, columns [orm.ColumnDef]) orm.MigrationFile {
+    const empty [0]orm.ColumnDef = []
+    var tables = collections.NewList<orm.TableMigration>()
+    tables.PushFront(orm.PlanTable(text.Copy(table), columns, empty))
+    orm.MigrationFile { Id = text.Copy(id) Tables = tables }
+}

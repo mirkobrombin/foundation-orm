@@ -37,7 +37,8 @@ fn checkOutput(id String, output String) Result<void, String> {
 }
 
 fn saveMigration(id String, output String, $tables own collections.List<orm.TableMigration>) i32 {
-    orm.WriteMigrationFile(output, orm.MigrationFile { Id = text.Copy(id) Tables = tables }, 16777216) else failure {
+    const file = orm.BuildReversibleMigration(orm.MigrationFile { Id = text.Copy(id) Tables = tables })
+    orm.WriteReversibleMigrationFile(output, $file, 16777216) else failure {
         return reportError("Could not write migration " + text.Copy(output) + ".\n")
     }
     0

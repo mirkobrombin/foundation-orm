@@ -37,7 +37,8 @@ test "A project applies and seeds PostgreSQL through shared SQL commands" {
     const migrationFile = path.Join(directory, "001.json")
     var changes = collections.NewList<orm.TableMigration>()
     changes.PushFront(orm.PlanTable(text.Copy(table), empty, columns))
-    orm.WriteMigrationFile(migrationFile, orm.MigrationFile { Id = "001" Tables = changes }, 8192) else {
+    const reversible = orm.BuildReversibleMigration(orm.MigrationFile { Id = "001" Tables = changes })
+    orm.WriteReversibleMigrationFile(migrationFile, $reversible, 8192) else {
         panic("cannot write migration fixture")
     }
     const args = [text.Copy(migrationFile)]
@@ -58,6 +59,14 @@ test "A project applies and seeds PostgreSQL through shared SQL commands" {
     expect(tooling.SeedDatabase(&provider, models, seeds) == 0)
     const emptyRows = provider.Execute(table, &all, orm.Page {}) else { panic("cannot read reconciled table") }
     expect(emptyRows.IsEmpty())
+    const stored = orm.ReadReversibleMigrationFile(migrationFile, 8192) else { panic("cannot read down plan") }
+    const orm.ReversibleMigrationFile { Up Down } = stored
+    const inverse = match Down { Some(value): value None: { panic("missing down plan") } }
+    var pending = collections.NewList<orm.MigrationFile>()
+    pending.PushFront(orm.MigrationFile { Id = text.Copy(Up.Id) Tables = inverse })
+    const reverted = orm.RevertLatestMigration(&provider, $pending) else { panic("cannot revert PostgreSQL migration") }
+    expect(match reverted { Some(id): id == "001" None: false })
+    expect(tooling.UpdateDatabase(&provider, args) == 0)
     fs.RemoveFile(history) else { panic("cannot remove seed history fixture") }
     fs.RemoveFile(model) else { panic("cannot remove model fixture") }
     fs.RemoveFile(migrationFile) else { panic("cannot remove migration fixture") }
