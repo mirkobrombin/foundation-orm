@@ -1,0 +1,65 @@
+package orm.odbc
+
+import orm
+import std.collections
+import std.env
+import std.text
+
+test "MySQL seed reconciliation rolls back as a unit and allows replay" {
+    const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
+    var provider = opened
+    verifySeedTransactions(&provider)
+}
+
+test "SQL Server seed reconciliation rolls back as a unit and allows replay" {
+    const configured = env.Get("ORM_SQLSERVER_ODBC") else { panic("cannot read the SQL Server fixture DSN") }
+    const options = match configured {
+        Some(value): value
+        None: { return }
+    }
+    const opened = OpenSQLServer(options) else { panic("cannot open the native SQL Server fixture") }
+    var provider = opened
+    verifySeedTransactions(&provider)
+}
+
+fn verifySeedTransactions(&provider Provider) void {
+    provider.Schema("CREATE TABLE orm_seed_fixture (id BIGINT PRIMARY KEY)") else {
+        panic("cannot create seed table")
+    }
+    var broken = collections.NewList<orm.SeedTable>()
+    broken.PushFront(seedFixture("orm_seed_missing"))
+    broken.PushFront(seedFixture("orm_seed_fixture"))
+    expect(match orm.ReconcileSeeds(&provider, $broken) {
+        Ok(states): false
+        Err(failure): true
+    })
+    var all = orm.All()
+    const empty = provider.Execute("orm_seed_fixture", &all, orm.Page {}) else { panic("cannot read rolled back seeds") }
+    expect(empty.IsEmpty())
+
+    var corrected = collections.NewList<orm.SeedTable>()
+    corrected.PushFront(seedFixture("orm_seed_fixture"))
+    const seeded = orm.ReconcileSeeds(&provider, $corrected) else { panic("cannot reconcile seeds after rollback") }
+    expect(seeded.Len() == 1)
+    const rows = provider.Execute("orm_seed_fixture", &all, orm.Page {}) else { panic("cannot read committed seeds") }
+    expect(rows.Len() == 1)
+}
+
+fn seedFixture(table String) orm.SeedTable {
+    var columns = collections.NewList<orm.ColumnDef>()
+    columns.PushFront(orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true })
+    var row = orm.NewRow()
+    row.Set("id", orm.Value { Kind = .Integer Integer = 1 })
+    var rows = collections.NewList<orm.Row>()
+    rows.PushFront($row)
+    orm.SeedTable {
+        Model = orm.Snapshot { Table = text.Copy(table) Columns = columns }
+        Rows = rows
+        PreviousKeys = collections.NewList<orm.Row>()
+    }
+}

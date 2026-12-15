@@ -7,14 +7,7 @@ import std.text
 methods Provider {
     fn BeginMigration(&self) Result<void, orm.MigrationError> {
         if self.migrationLocked || self.connection.transaction return .Err(.BeginFailed)
-        const acquire = match self.dialect {
-            MySQL: "SELECT GET_LOCK(?, 30) AS acquired"
-            SQLServer: sqlServerMigrationLock(true)
-            _: { return .Err(.BeginFailed) }
-        }
-        const got = self.migrationLock($acquire) else { return .Err(.BeginFailed) }
-        if !got return .Err(.BeginFailed)
-        self.migrationLocked = true
+        self.acquireMigrationLock() else { return .Err(.BeginFailed) }
         const sql = match self.dialect {
             SQLServer: {
                 self.connection.Begin() else {
@@ -106,6 +99,18 @@ methods Provider {
             Some(value): match value.Kind { Integer: value.Integer == 1 _: false }
             None: false
         })
+    }
+
+    fn acquireMigrationLock(&self) Result<void, orm.StoreError> {
+        const sql = match self.dialect {
+            MySQL: "SELECT GET_LOCK(?, 30) AS acquired"
+            SQLServer: sqlServerMigrationLock(true)
+            _: { return .Err(.InvalidStatement) }
+        }
+        const acquired = self.migrationLock($sql) else failure { return .Err(failure) }
+        if !acquired return .Err(.TransactionActive)
+        self.migrationLocked = true
+        .Ok
     }
 
     fn releaseMigrationLock(&self) void {

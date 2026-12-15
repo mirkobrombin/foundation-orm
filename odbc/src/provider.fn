@@ -4,11 +4,12 @@ import orm
 import std.collections
 import std.text
 
-struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter, orm.MigrationStore, orm.SyncReader {
+struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.UpsertWriter, orm.MigrationStore, orm.SyncReader, orm.SeedStore {
     connection own Connection
     dialect orm.SqlDialect
     keys orm.Row
     migrationLocked bool = false
+    seeding bool = false
     queryLog orm.QueryLog = orm.QueryLog {}
 
     fn LogQueries(&self, $log orm.QueryLog) void {
@@ -118,11 +119,20 @@ struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.U
 
     fn Commit(&self) Result<void, orm.StoreError> {
         self.connection.Commit() else failure { return .Err(providerError($failure)) }
+        self.finishSeed()
         .Ok
     }
 
     fn Rollback(&self) Result<void, orm.StoreError> {
-        self.connection.Rollback() else failure { return .Err(providerError($failure)) }
+        self.connection.Rollback() else failure {
+            if self.seeding {
+                self.connection.usable = false
+                self.seeding = false
+                self.migrationLocked = false
+            }
+            return .Err(providerError($failure))
+        }
+        self.finishSeed()
         .Ok
     }
 }

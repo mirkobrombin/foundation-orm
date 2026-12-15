@@ -1,0 +1,33 @@
+package orm.odbc
+
+import orm
+
+methods Provider {
+    fn SeedDialect(self) orm.SqlDialect {
+        self.dialect
+    }
+
+    fn BeginSeed(&self) Result<void, orm.StoreError> {
+        if self.migrationLocked || self.connection.transaction return .Err(.TransactionActive)
+        self.acquireMigrationLock() else failure { return .Err(failure) }
+        self.Begin() else failure {
+            self.releaseMigrationLock()
+            return .Err(failure)
+        }
+        self.seeding = true
+        .Ok
+    }
+
+    fn ApplySeed(&self, $command orm.SqlFragment) Result<void, orm.StoreError> {
+        if !self.seeding return .Err(.NoTransaction)
+        const affected = self.write($command) else failure { return .Err(failure) }
+        .Ok
+    }
+
+    fn finishSeed(&self) void {
+        if self.seeding {
+            self.seeding = false
+            self.releaseMigrationLock()
+        }
+    }
+}
