@@ -1,7 +1,7 @@
 # orm
 
 A Foundation Lang ORM with typed queries, change tracking, and code-first migrations.
-Its behavior is based on [go-wormhole](https://github.com/fabricatorsltd/go-wormhole).
+The port targets [go-wormhole at 2953b1c](https://github.com/fabricatorsltd/go-wormhole/tree/2953b1c0db442d21d20e09615d1cfb48c9540d22).
 
 ## Packages
 
@@ -9,6 +9,10 @@ Its behavior is based on [go-wormhole](https://github.com/fabricatorsltd/go-worm
   provider, snapshot-based change tracking, and code-first migration planning.
 - `orm.sqlite` implements the provider and migration store with native SQLite prepared
   statements and transactions.
+- `orm.postgresql` uses libpq for PostgreSQL, including live pgvector queries.
+- `orm.odbc` uses unixODBC for MySQL and SQL Server.
+- `orm.mongodb` uses libmongoc and libbson for BSON documents, sessions, and
+  document migrations.
 - `ormdemo` is an application that uses the public API to insert, load, edit, and
   save a model, then encode and re-diff its schema snapshot.
 - `ormcli` checks live SQLite schemas and generates, scripts, and applies migrations.
@@ -25,6 +29,10 @@ Load an entry with `FindEntry`, edit it with `EditEntity`, and pass the entries
 for that model to `Save`. Use `Track` and `SaveAll` to write entries from several
 models in one transaction. A save skips unchanged entries, writes only changed
 columns and accepts snapshots and generated keys after commit.
+Use `QueryTracked` to attach a result set and `Detach` to stop saving an entry.
+`SaveRelated` orders explicitly linked work items and publishes propagated
+foreign keys after commit. `PendingSQL` exposes the compiled statements and
+ordered bindings for pending work.
 On SQLite, call `entry.GuardVersion("version")` to protect updates and deletes
 with the loaded integer version. A stale write returns `ConcurrencyConflict`.
 For a composite primary key, use `ReadCompositeKey` with the declared columns,
@@ -35,6 +43,11 @@ structured queries with a mapper for the selected columns. On SQLite,
 `Stream` reads rows incrementally through an owned cursor.
 `ReadRelated` reads the rows linked to one model and applies the supplied
 filter to the related models.
+
+The Foundation APIs use declared model columns, typed mappers and owned
+tracking entries. Relationships, query scopes and lifecycle callbacks are
+registered explicitly. The source schema generator emits Foundation models
+and their column definitions for SQLite and PostgreSQL.
 
 For an embedded value stored across columns, declare its prefixed leaves with
 `EmbeddedColumn` and compose its mapper with `WriteEmbedded` and `ReadEmbedded`.
@@ -61,8 +74,15 @@ subqueries, and applies supported DDL with transactional migration history.
 Use `Upsert` to insert a row or update selected columns on a specified unique
 key conflict.
 
-The SQL compiler renders PostgreSQL, MySQL, and SQL Server dialects alongside
-SQLite. PostgreSQL vector ordering compiles to parameterized pgvector SQL.
+PostgreSQL, MySQL and MongoDB have native integration suites. SQL Server has
+compiler coverage and a live migration fixture gated by `ORM_SQLSERVER_ODBC`.
+Live SQL Server qualification and Slipstream WAL compatibility remain pending.
+
+MySQL DDL can commit before a later step fails. A failed migration keeps the
+previously executed DDL, and the runner records history only after all steps
+finish. MongoDB transaction support requires a replica set or sharded cluster.
+Document migration scripts use Go's JSON shape and file history. Compound
+index keys decoded from that shape use a deterministic name order.
 
 ## Database commands
 
@@ -127,6 +147,11 @@ JSON row arrays. Name seed files after their stored table, such as
 The command updates rows by primary key and saves the keys it manages in
 `seeds/.seed_snapshot.json`. Removing a seed file removes its previously
 seeded rows on the next run.
+
+Use `orm-bin nosql-migrations add <name>` and `orm-bin nosql-migrations list` to
+generate and inspect document scripts. `WORMHOLE_NOSQL_DIR` selects the script
+directory. Pass the MongoDB provider and a `DocumentFileHistory` to
+`ApplyDocumentMigrations` to execute the scripts.
 
 ## Building
 
