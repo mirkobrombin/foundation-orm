@@ -76,7 +76,8 @@ key conflict.
 
 PostgreSQL, MySQL and MongoDB have native integration suites. SQL Server has
 compiler coverage and a live migration fixture gated by `ORM_SQLSERVER_ODBC`.
-Live SQL Server qualification and Slipstream WAL compatibility remain pending.
+Live SQL Server qualification remains pending. Slipstream WAL compatibility is
+deferred.
 
 MySQL DDL can commit before a later step fails. A failed migration keeps the
 previously executed DDL, and the runner records history only after all steps
