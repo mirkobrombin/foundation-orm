@@ -1,5 +1,5 @@
 format foundation.lock/v1
 root orm.tooling 0.1.0
 target linux
-package orm 0.1.0 sha256:ba092207d4bf02f5cb4d3b7c1334f5f48f01cfb1fd39e0c6051136c586bc292a path ../orm
+package orm 0.1.0 sha256:816d2887418c7ab59ab90f862491f064ed2340d12640500fd4f180578f3c6dbf path ../orm
 edge orm.tooling orm

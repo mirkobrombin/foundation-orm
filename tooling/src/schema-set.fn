@@ -110,6 +110,7 @@ fn keepSchemaChange(&retained collections.List<orm.TableMigration>, $plan orm.Ta
         Create(columns): .Create($columns)
         Alter(operations): .Alter($operations)
         Drop: .Drop
+        RawSQL(statement): .RawSQL($statement)
     }
     retained.PushFront(orm.TableMigration { Table = Table Change = change Indexes = Indexes })
 }

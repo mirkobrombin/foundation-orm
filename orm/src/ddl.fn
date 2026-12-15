@@ -10,6 +10,7 @@ enum DdlError {
     RebuildRequired
     InvalidReference
     UnsupportedDeleteAction
+    EmptyStatement
 }
 
 // Renders the statements for an ORM-generated migration plan.
@@ -50,6 +51,10 @@ fn CompileMigration(
         }
         Drop: statements.PushFront("DROP TABLE IF EXISTS " + text.Copy(table))
         Unchanged: {}
+        RawSQL(statement): {
+            const sql = rawMigrationStatement(statement) else failure { return .Err(failure) }
+            statements.PushFront($sql)
+        }
     }
 
     var definitions = inSqlOrder($creates)
@@ -63,6 +68,24 @@ fn CompileMigration(
         }
     }
     .Ok(inSqlOrder($statements))
+}
+
+fn rawMigrationStatement(statement String) Result<String, DdlError> {
+    var start u64 = 0
+    var end = text.ByteLen(statement)
+    while start < end {
+        const byte = text.ByteAt(statement, start) else { return .Err(.EmptyStatement) }
+        if byte != 32 && (byte < 9 || byte > 13) break
+        start += 1
+    }
+    while end > start {
+        const byte = text.ByteAt(statement, end - 1) else { return .Err(.EmptyStatement) }
+        if byte != 59 && byte != 32 && (byte < 9 || byte > 13) break
+        end -= 1
+    }
+    if start == end return .Err(.EmptyStatement)
+    const sql = text.Slice(statement, start, end) else { return .Err(.EmptyStatement) }
+    .Ok($sql)
 }
 
 fn createTable(

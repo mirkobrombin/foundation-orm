@@ -1,0 +1,24 @@
+package orm.sqlite
+
+import orm
+import std.collections
+
+test "SQLite migration manifests interleave generated DDL and explicit SQL" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open SQLite") }
+    var provider = opened
+    const empty [0]orm.ColumnDef = []
+    const model = [orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true }]
+    var tables = collections.NewList<orm.TableMigration>()
+    tables.PushFront(orm.PlanRawSQL("  INSERT INTO migration_data VALUES (42); \n"))
+    tables.PushFront(orm.PlanTable("migration_data", empty, model))
+    const file = orm.BuildReversibleMigration(orm.MigrationFile { Id = "001" Tables = tables })
+    const encoded = orm.EncodeReversibleMigrationFile($file) else { panic("cannot encode migration") }
+    const migration = orm.DecodeMigrationFile(encoded) else { panic("cannot decode migration") }
+    const orm.MigrationFile { Id Tables } = migration
+    const applied = orm.ApplyMigration(&provider, Id, $Tables) else { panic("cannot apply mixed migration") }
+    expect(applied)
+    const result = provider.Find("migration_data", orm.Value { Kind = .Integer Integer = 42 }) else {
+        panic("cannot read data inserted by migration")
+    }
+    expect(match result { Some(row): true None: false })
+}

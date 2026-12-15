@@ -1,11 +1,11 @@
 format foundation.lock/v1
 root orm.conformance.sqlsync 0.1.0
 target linux
-package orm 0.1.0 sha256:ba092207d4bf02f5cb4d3b7c1334f5f48f01cfb1fd39e0c6051136c586bc292a path ../../orm
+package orm 0.1.0 sha256:816d2887418c7ab59ab90f862491f064ed2340d12640500fd4f180578f3c6dbf path ../../orm
 package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 path ../../cmemory
 package orm.postgresql 0.1.0 sha256:808ba3d47c757f640eaaae4568c54c2404e6130b8cfb38e54766198036eddcd6 path ../../postgresql
-package orm.sqlite 0.1.0 sha256:5c60bd372e73bbc2ebc5f0bd44b1eed6e9364c4a6b80ebee91b2d9702fd6a824 path ../../sqlite
-package orm.tooling 0.1.0 sha256:eb4601eb0a62895ebbb8312e1eb321b6102da5ebb8fc76830727d0aaf67b88e2 path ../../tooling
+package orm.sqlite 0.1.0 sha256:bb7ec6f6c8419ad9f0d85bf159cda7ed3ba6937eb75b50cc8a9fc67bd889c89a path ../../sqlite
+package orm.tooling 0.1.0 sha256:3cc6ad89969162867199617269a8e49060e865a3047b9e9db1e6aeac3171104e path ../../tooling
 edge orm.conformance.sqlsync orm
 edge orm.conformance.sqlsync orm.postgresql
 edge orm.conformance.sqlsync orm.sqlite

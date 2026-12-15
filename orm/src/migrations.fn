@@ -83,12 +83,18 @@ enum TableChange {
     Alter(own collections.List<MigrationOp>)
     Drop
     Unchanged
+    RawSQL(String)
 }
 
 struct TableMigration {
     Table String
     Change TableChange
     Indexes own collections.List<IndexOp>
+}
+
+// Explicit migration SQL is supplied by the project and rendered without dialect translation.
+fn PlanRawSQL($statement String) TableMigration {
+    TableMigration { Table = "" Change = .RawSQL($statement) Indexes = collections.NewList<IndexOp>() }
 }
 
 // Plans the code-first change for one table. An empty column set denotes an absent table.

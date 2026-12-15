@@ -63,6 +63,7 @@ fn inverseTableChange($change TableChange) TableInverse {
         Create(columns): TableInverse { Up = .Create($columns) Down = .Drop }
         Drop: TableInverse { Up = .Drop Down = .Unchanged }
         Unchanged: TableInverse { Up = .Unchanged Down = .Unchanged }
+        RawSQL(statement): TableInverse { Up = .RawSQL($statement) Down = .Unchanged }
         Alter(operations): {
             var pending = operations
             var up = collections.NewList<MigrationOp>()

@@ -128,6 +128,8 @@ derive. Down can remove added tables, columns, and indexes. Renames, drops,
 and data changes may require an explicit down plan. Read the down plans with
 `ReadReversibleMigrationFile` and pass their migration IDs and operations to
 `RevertLatestMigration` to revert the latest applied migration.
+Use `PlanRawSQL` for an explicit statement that runs in order alongside
+generated operations. The project supplies SQL for its selected database.
 
 Diff a whole project with
 `./orm-bin migrations add --schema-set 002_schema before-models after-models 002_schema.json`.

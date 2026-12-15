@@ -164,6 +164,10 @@ fn encodeTableChange($change TableChange) json.Value {
         }
         Drop: fields.Add(.Text("drop"))
         Unchanged: fields.Add(.Text("unchanged"))
+        RawSQL(statement): {
+            fields.Add(.Text("sql"))
+            fields.Add(.Text($statement))
+        }
     }
     .Array($fields)
 }
@@ -223,10 +227,10 @@ fn decodeTableMigration($fields own json.Array) Result<TableMigration, SnapshotE
     var encoded = fields
     if encoded.Len() != 3 return .Err(.InvalidSchema)
     const name = takeText(&encoded) else failure { return .Err(failure) }
-    if name == "" return .Err(.InvalidSchema)
     const shape = takeMigrationArray(&encoded) else failure { return .Err(failure) }
-    const change = decodeTableChange($shape) else failure { return .Err(failure) }
+    const change = decodeTableChange($shape, name != "") else failure { return .Err(failure) }
     const operationList = takeMigrationArray(&encoded) else failure { return .Err(failure) }
+    if name == "" && operationList.Len() != 0 return .Err(.InvalidSchema)
     var pending = operationList
     var indexes = collections.NewList<IndexOp>()
     while pending.Len() > 0 {
@@ -237,9 +241,14 @@ fn decodeTableMigration($fields own json.Array) Result<TableMigration, SnapshotE
     .Ok(TableMigration { Table = name Change = change Indexes = inSqlOrder($indexes) })
 }
 
-fn decodeTableChange($fields own json.Array) Result<TableChange, SnapshotError> {
+fn decodeTableChange($fields own json.Array, named bool) Result<TableChange, SnapshotError> {
     var encoded = fields
     const kind = takeText(&encoded) else failure { return .Err(failure) }
+    if !named {
+        if kind != "sql" || encoded.Len() != 1 return .Err(.InvalidSchema)
+        const statement = takeText(&encoded) else failure { return .Err(failure) }
+        return .Ok(.RawSQL($statement))
+    }
     if kind == "drop" && encoded.Len() == 0 return .Ok(.Drop)
     if kind == "unchanged" && encoded.Len() == 0 return .Ok(.Unchanged)
     if encoded.Len() != 1 return .Err(.InvalidSchema)
