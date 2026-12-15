@@ -1,0 +1,53 @@
+name: SQL Server
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sqlserver.yml'
+      - 'cmemory/**'
+      - 'odbc/**'
+      - 'orm/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlserver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
+        with:
+          foundation-version: 1.4.14
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unixodbc-dev libsqliteodbc tdsodbc
+          odbcinst -q -d -n FreeTDS
+      - name: Start SQL Server Developer
+        run: |
+          export MSSQL_SA_PASSWORD="Orm9!$(openssl rand -hex 16)"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          docker run --detach --name orm-sqlserver -p 127.0.0.1::1433 \
+            -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            mcr.microsoft.com/mssql/server:2022-latest
+          sqlcmd() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" orm-sqlserver \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 3 -Q "$1"
+          }
+          for attempt in {1..30}; do
+            if sqlcmd 'SELECT 1' > /dev/null 2>&1; then
+              sqlcmd 'CREATE DATABASE orm'
+              binding="$(docker port orm-sqlserver 1433/tcp)"
+              port="${binding##*:}"
+              printf '%s\n' "ORM_SQLSERVER_ODBC=Driver={FreeTDS};Server=127.0.0.1;Port=$port;Database=orm;UID=sa;PWD=$MSSQL_SA_PASSWORD;TDS_Version=7.4" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs orm-sqlserver
+          exit 1
+      - run: foundationc test odbc
