@@ -1,5 +1,5 @@
 format foundation.lock/v1
 root orm.conformance 0.1.0
 target linux
-package orm 0.1.0 sha256:4f0456dce134f72a6e3662d5ce6a80d87ccfd98b742c8e4206d802160d1fe66d path ../orm
+package orm 0.1.0 sha256:50be972e5c6eaced6fff05366caab19668917c129365c1d3f664a720d450f104 path ../orm
 edge orm.conformance orm

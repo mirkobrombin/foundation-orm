@@ -1,0 +1,153 @@
+package orm
+
+import std.collections
+import std.format
+import std.fs
+import std.json
+import std.text
+
+struct IndexedSnapshot {
+    Model Snapshot
+    Indexes Option<own collections.List<IndexDef>> = .None
+}
+
+fn WriteIndexedSnapshot(
+    path String, table String, columns [ColumnDef], indexes [IndexMember], limit u64
+) Result<void, SnapshotError> {
+    const empty [0]IndexMember = []
+    const operations = DiffIndexes(empty, indexes) else { return .Err(.InvalidSchema) }
+    const fields = snapshotObject(table, columns) else failure { return .Err(failure) }
+    var pending = operations
+    var encoded = json.NewArray()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(operation): encoded.Add(encodeMigrationIndex($operation))
+            None: {}
+        }
+    }
+    var document = fields
+    document.Set("indexes", .Array($encoded)) else { return .Err(.InvalidSchema) }
+    const source = json.Stringify(.Object($document)) else failure { return .Err(.Encode(failure)) }
+    fs.WriteTextAtomic(path, source, limit) else failure { return .Err(.Write(failure)) }
+    .Ok
+}
+
+fn readSnapshotIndexes(&document json.Object) Result<Option<own collections.List<IndexDef>>, SnapshotError> {
+    const value = match document.Take("indexes") {
+        Some(found): found
+        None: { return .Ok(.None) }
+    }
+    var pending = match value {
+        Array(entries): entries
+        _: { return .Err(.InvalidSchema) }
+    }
+    var names = NewRow()
+    var indexes = collections.NewList<IndexDef>()
+    while pending.Len() > 0 {
+        const entry = takeMigrationArray(&pending) else failure { return .Err(failure) }
+        const operation = decodeMigrationIndex($entry) else failure { return .Err(failure) }
+        const index = match operation {
+            CreateIndex(definition): definition
+            _: { return .Err(.InvalidSchema) }
+        }
+        match names.Get(index.Name) {
+            Some(existing): { return .Err(.InvalidSchema) }
+            None: names.Set(text.Copy(index.Name), Value { Kind = .Null })
+        }
+        indexes.PushFront($index)
+    }
+    .Ok(.Some(inSqlOrder($indexes)))
+}
+
+fn ReadIndexedSnapshot(path String, limit u64) Result<IndexedSnapshot, SnapshotError> {
+    const source = fs.ReadTextSync(path, limit) else failure { return .Err(.Read(failure)) }
+    const parsed = json.Parse(source) else failure { return .Err(.Parse(failure)) }
+    var document = match parsed {
+        Object(metadata): metadata
+        _: { return .Err(.InvalidSchema) }
+    }
+    const indexes = readSnapshotIndexes(&document) else failure { return .Err(failure) }
+    const model = decodeSnapshotObject($document) else failure { return .Err(failure) }
+    .Ok(IndexedSnapshot { Model = model Indexes = indexes })
+}
+
+fn PlanIndexedSnapshotDiff($current IndexedSnapshot, $target IndexedSnapshot) Result<TableMigration, SnapshotDiffError> {
+    const IndexedSnapshot { Model as before Indexes as previous } = current
+    const IndexedSnapshot { Model as after Indexes as desired } = target
+    const keepTable = !after.Columns.IsEmpty()
+    const plan = PlanSnapshotDiff($before, $after) else failure { return .Err(failure) }
+    const TableMigration { Table Change Indexes } = plan
+    const indexes = if keepTable { diffSnapshotIndexes($previous, $desired) } else { Indexes }
+    .Ok(TableMigration { Table = Table Change = Change Indexes = indexes })
+}
+
+fn diffSnapshotIndexes(
+    $current Option<own collections.List<IndexDef>>, $desired Option<own collections.List<IndexDef>>
+) own collections.List<IndexOp> {
+    var target = match desired {
+        Some(indexes): indexes
+        None: { return collections.NewList<IndexOp>() }
+    }
+    var baseline = match current { Some(indexes): indexes None: collections.NewList<IndexDef>() }
+    var prior = NewRow()
+    while !baseline.IsEmpty() {
+        match baseline.PopFront() {
+            Some(index): {
+                var previous = index
+                const fingerprint = snapshotIndexKey(&previous)
+                prior.Set(text.Copy(previous.Name), Value { Kind = .Text Text = fingerprint })
+            }
+            None: {}
+        }
+    }
+    var changes = collections.NewList<IndexOp>()
+    while !target.IsEmpty() {
+        const definition = match target.PopFront() { Some(index): index None: { break } }
+        var index = definition
+        const fingerprint = snapshotIndexKey(&index)
+        const previous = prior.Get(index.Name)
+        prior.Set(text.Copy(index.Name), Value { Kind = .Null })
+        match previous {
+            Some(found): {
+                if found.Text == fingerprint continue
+                changes.PushFront(.DropIndex(text.Copy(index.Name)))
+            }
+            None: {}
+        }
+        changes.PushFront(.CreateIndex($index))
+    }
+    var removed = TakeCells($prior)
+    while !removed.IsEmpty() {
+        match removed.PopFront() {
+            Some(cell): {
+                match cell.Value.Kind {
+                    Text: changes.PushFront(.DropIndex(text.Copy(cell.Column)))
+                    _: {}
+                }
+            }
+            None: {}
+        }
+    }
+    inSqlOrder($changes)
+}
+
+fn snapshotIndexKey(&index IndexDef) String {
+    var key = if index.Unique { "unique" } else { "index" }
+    var visited = collections.NewList<IndexMember>()
+    while !index.Members.IsEmpty() {
+        match index.Members.PopFront() {
+            Some(member): {
+                key = key + format.U64(text.ByteLen(member.Column)) + ":" + text.Copy(member.Column)
+                visited.PushFront($member)
+            }
+            None: {}
+        }
+    }
+    while !visited.IsEmpty() {
+        match visited.PopFront() {
+            Some(member): index.Members.PushFront($member)
+            None: {}
+        }
+    }
+    key
+}

@@ -2,7 +2,7 @@ format foundation.lock/v1
 root orm.postgresql 0.1.0
 target linux
 native c orm_postgresql - sha256:f1e4e34515eaeb78c4682c203f198c0c9f4ded2841c4b9cf80060449324eeebd
-package orm 0.1.0 sha256:4f0456dce134f72a6e3662d5ce6a80d87ccfd98b742c8e4206d802160d1fe66d path ../orm
+package orm 0.1.0 sha256:50be972e5c6eaced6fff05366caab19668917c129365c1d3f664a720d450f104 path ../orm
 package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 path ../cmemory
 edge orm.postgresql orm
 edge orm.postgresql orm.cmemory

@@ -130,6 +130,8 @@ Each directory contains one snapshot per table. Include all managed tables in
 the target directory, since a missing table generates a drop. Files are read in
 name order, and removed tables are dropped in reverse baseline order. Prefix
 filenames to put referenced tables before tables that depend on them.
+Generate these snapshots with `WriteIndexedSnapshot` to include indexes in the
+diff. A snapshot written with `WriteSnapshot` leaves existing indexes alone.
 
 List saved migration IDs, inspect their status in an existing SQLite
 database, or render the operations without opening a database:

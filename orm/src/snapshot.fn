@@ -139,6 +139,12 @@ struct Snapshot {
 }
 
 fn EncodeSnapshot(table String, columns [ColumnDef]) Result<String, SnapshotError> {
+    const document = snapshotObject(table, columns) else failure { return .Err(failure) }
+    const encoded = json.Stringify(.Object($document)) else failure { return .Err(.Encode(failure)) }
+    .Ok($encoded)
+}
+
+fn snapshotObject(table String, columns [ColumnDef]) Result<own json.Object, SnapshotError> {
     var values = json.NewArray()
     var index usize = 0
     while index < len(columns) {
@@ -149,8 +155,7 @@ fn EncodeSnapshot(table String, columns [ColumnDef]) Result<String, SnapshotErro
     document.Set("version", .Number("1")) else failure { return .Err(.InvalidSchema) }
     document.Set("table", .Text(text.Copy(table))) else failure { return .Err(.InvalidSchema) }
     document.Set("columns", .Array($values)) else failure { return .Err(.InvalidSchema) }
-    const encoded = json.Stringify(.Object($document)) else failure { return .Err(.Encode(failure)) }
-    .Ok($encoded)
+    .Ok($document)
 }
 
 fn DecodeSnapshot(source String) Result<Snapshot, SnapshotError> {

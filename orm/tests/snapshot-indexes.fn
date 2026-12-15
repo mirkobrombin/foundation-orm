@@ -1,0 +1,57 @@
+package orm
+
+import std.env
+import std.fs
+import std.path
+import std.text
+
+test "indexed snapshots plan index-only updates and preserve legacy column snapshots" {
+    const configured = env.Get("TMPDIR") else { panic("cannot read test artifact directory") }
+    const parent = match configured { Some(value): value None: "." }
+    const directory = fs.CreateTempDirectory(parent, "orm-indexes-") else { panic("cannot create index fixture") }
+    const before = path.Join(directory, "before.json")
+    const after = path.Join(directory, "after.json")
+    const columns = [
+        ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        ColumnDef { Name = "category" Type = .Text },
+        ColumnDef { Name = "label" Type = .Text }
+    ]
+    const old = [
+        IndexMember { Name = "idx_label" Column = "label" },
+        IndexMember { Name = "idx_category" Column = "category" }
+    ]
+    const updated = [
+        IndexMember { Name = "idx_label" Column = "category" Position = 2 Unique = true },
+        IndexMember { Name = "idx_label" Column = "label" Position = 1 Unique = true }
+    ]
+    WriteIndexedSnapshot(before, "items", columns, old, 8192) else { panic("cannot write baseline indexes") }
+    WriteIndexedSnapshot(after, "items", columns, updated, 8192) else { panic("cannot write target indexes") }
+
+    const baseline = ReadIndexedSnapshot(before, 8192) else { panic("cannot read baseline indexes") }
+    const target = ReadIndexedSnapshot(after, 8192) else { panic("cannot read target indexes") }
+    const plan = PlanIndexedSnapshotDiff($baseline, $target) else { panic("cannot diff saved indexes") }
+    const sql = CompileMigration(.SQLite, $plan) else { panic("cannot render index migration") }
+    var steps = sql
+    expect(steps.Len() == 3)
+    expect(match steps.PopFront() {
+        Some(statement): text.Contains(statement, "DROP INDEX") && text.Contains(statement, "idx_label")
+        None: false
+    })
+    expect(match steps.PopFront() {
+        Some(statement): text.Contains(statement, "DROP INDEX") && text.Contains(statement, "idx_category")
+        None: false
+    })
+    expect(match steps.PopFront() {
+        Some(statement): text.Contains(statement, "CREATE UNIQUE INDEX") && text.Contains(statement, "\"label\", \"category\"")
+        None: false
+    })
+
+    const previous = ReadIndexedSnapshot(before, 8192) else { panic("cannot reopen baseline indexes") }
+    WriteSnapshot(after, "items", columns, 8192) else { panic("cannot write legacy snapshot") }
+    const legacy = ReadIndexedSnapshot(after, 8192) else { panic("cannot read legacy snapshot") }
+    const keep = PlanIndexedSnapshotDiff($previous, $legacy) else { panic("cannot plan legacy diff") }
+    expect(keep.Indexes.IsEmpty())
+    fs.RemoveFile(before) else { panic("cannot remove baseline fixture") }
+    fs.RemoveFile(after) else { panic("cannot remove target fixture") }
+    fs.RemoveEmptyDirectory(directory) else { panic("cannot remove index fixture directory") }
+}
