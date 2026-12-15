@@ -3,3 +3,4 @@ member orm orm library
 member ormcli ormcli
 member ormdemo ormdemo
 member sqlite sqlite library
+member orm.tooling tooling library

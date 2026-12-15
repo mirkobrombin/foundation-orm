@@ -1,32 +1,16 @@
 package ormcli
 
 import orm
+import orm.tooling
 import orm.sqlite
-import std.collections
 import std.io
 import std.text
-
-fn loadMigrationFiles(
-    args [String], start usize
-) Result<own collections.List<orm.MigrationFile>, String> {
-    var pending = collections.NewList<orm.MigrationFile>()
-    var index = len(args)
-    while index > start {
-        index -= 1
-        const path = text.Copy(args[index])
-        const file = orm.ReadMigrationFile(path, 16777216) else failure {
-            return .Err("Could not read migration " + path + ".\n")
-        }
-        pending.PushFront($file)
-    }
-    .Ok($pending)
-}
 
 fn listMigrations(args [String]) i32 {
     const withDatabase = args[2] == "--database"
     if withDatabase && len(args) < 5 return reportError("A database and at least one migration are required.\n")
     const first usize = if withDatabase { 4 } else { 2 }
-    const files = loadMigrationFiles(args, first) else message { return reportError(message) }
+    const files = tooling.LoadMigrationFiles(args, first) else message { return reportError(message) }
     var pending = files
     const history = if withDatabase {
         const records = readMigrationHistory(args[3]) else message { return reportError(message) }

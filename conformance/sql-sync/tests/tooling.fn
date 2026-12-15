@@ -1,0 +1,68 @@
+package orm.conformance.sqlsync
+
+import orm
+import orm.postgresql
+import orm.tooling
+import std.collections
+import std.env
+import std.fs
+import std.path
+import std.text
+
+test "A project applies and seeds PostgreSQL through shared SQL commands" {
+    const config = env.Get("ORM_POSTGRESQL_TEST_DSN") else { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match config {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for SQL tooling tests") }
+    }
+    const opened = postgresql.OpenProvider(dsn) else { panic("cannot open PostgreSQL") }
+    var provider = opened
+    provider.Schema("CREATE SCHEMA orm_tooling_fixture") else { panic("cannot create tooling schema") }
+    provider.Schema("SET search_path TO orm_tooling_fixture") else { panic("cannot select tooling schema") }
+
+    const configuredParent = env.Get("TMPDIR") else { panic("cannot read test artifact directory") }
+    const parent = match configuredParent { Some(value): value None: "." }
+    const directory = fs.CreateTempDirectory(parent, "orm-tooling-") else { panic("cannot create tooling fixture") }
+    const models = path.Join(directory, "models")
+    const seeds = path.Join(directory, "seeds")
+    fs.CreateDirectory(models) else { panic("cannot create model folder") }
+    fs.CreateDirectory(seeds) else { panic("cannot create seed folder") }
+
+    const table = "tooling_labels"
+    const columns = [
+        orm.ColumnDef { Name = "id" Type = .Integer PrimaryKey = true },
+        orm.ColumnDef { Name = "label" Type = .Text }
+    ]
+    const empty [0]orm.ColumnDef = []
+    const migrationFile = path.Join(directory, "001.json")
+    var changes = collections.NewList<orm.TableMigration>()
+    changes.PushFront(orm.PlanTable(text.Copy(table), empty, columns))
+    orm.WriteMigrationFile(migrationFile, orm.MigrationFile { Id = "001" Tables = changes }, 8192) else {
+        panic("cannot write migration fixture")
+    }
+    const args = [text.Copy(migrationFile)]
+    expect(tooling.UpdateDatabase(&provider, args) == 0)
+    expect(tooling.UpdateDatabase(&provider, args) == 0)
+
+    const model = path.Join(models, "model.json")
+    const seed = path.Join(seeds, "tooling_labels.json")
+    const history = path.Join(seeds, ".seed_snapshot.json")
+    orm.WriteSnapshot(model, table, columns, 8192) else { panic("cannot write model fixture") }
+    fs.WriteTextAtomic(seed, "[{\"id\":1,\"label\":\"seeded\"}]", 8192) else { panic("cannot write seed fixture") }
+    expect(tooling.SeedDatabase(&provider, models, seeds) == 0)
+    var all = orm.All()
+    const rows = provider.Execute(table, &all, orm.Page {}) else { panic("cannot read seeded table") }
+    expect(rows.Len() == 1)
+
+    fs.RemoveFile(seed) else { panic("cannot remove seed fixture") }
+    expect(tooling.SeedDatabase(&provider, models, seeds) == 0)
+    const emptyRows = provider.Execute(table, &all, orm.Page {}) else { panic("cannot read reconciled table") }
+    expect(emptyRows.IsEmpty())
+    fs.RemoveFile(history) else { panic("cannot remove seed history fixture") }
+    fs.RemoveFile(model) else { panic("cannot remove model fixture") }
+    fs.RemoveFile(migrationFile) else { panic("cannot remove migration fixture") }
+    fs.RemoveEmptyDirectory(seeds) else { panic("cannot remove seed fixture folder") }
+    fs.RemoveEmptyDirectory(models) else { panic("cannot remove model fixture folder") }
+    fs.RemoveEmptyDirectory(directory) else { panic("cannot remove tooling fixture folder") }
+    provider.Schema("DROP SCHEMA orm_tooling_fixture CASCADE") else { panic("cannot remove tooling schema") }
+}

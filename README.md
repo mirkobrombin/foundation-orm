@@ -148,6 +148,13 @@ The command updates rows by primary key and saves the keys it manages in
 `seeds/.seed_snapshot.json`. Removing a seed file removes its previously
 seeded rows on the next run.
 
+A project using a configured SQL provider can expose the same commands
+through `orm.tooling`. Call `UpdateDatabase(&provider, migrationFiles)` with
+the migration files in application order, or call
+`SeedDatabase(&provider, modelsDirectory, seedsDirectory)` with model
+snapshots and seed files. Both return a process exit status. The provider
+selects the dialect and owns the transaction and migration lock.
+
 Use `orm-bin nosql-migrations add <name>` and `orm-bin nosql-migrations list` to
 generate and inspect document scripts. `WORMHOLE_NOSQL_DIR` selects the script
 directory. Pass the MongoDB provider and a `DocumentFileHistory` to

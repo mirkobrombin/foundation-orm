@@ -7,6 +7,7 @@ on:
       - 'cmemory/**'
       - 'orm/**'
       - 'postgresql/**'
+      - 'tooling/**'
       - 'conformance/sql-sync/**'
   workflow_dispatch:
 

@@ -1,0 +1,57 @@
+package orm.tooling
+
+import orm
+import std.collections
+import std.io
+import std.text
+
+fn LoadMigrationFiles(
+    args [String], start usize
+) Result<own collections.List<orm.MigrationFile>, String> {
+    var pending = collections.NewList<orm.MigrationFile>()
+    var index = len(args)
+    while index > start {
+        index -= 1
+        const path = text.Copy(args[index])
+        const file = orm.ReadMigrationFile(path, 16777216) else failure {
+            return .Err("Could not read migration " + path + ".\n")
+        }
+        pending.PushFront($file)
+    }
+    .Ok($pending)
+}
+
+fn UpdateDatabase(&store orm.MigrationStore, files [String]) i32 {
+    if len(files) == 0 return reportError("At least one migration file is required.\n")
+    const loaded = LoadMigrationFiles(files, 0) else message { return reportError(message) }
+    ApplyMigrationFiles(&store, $loaded)
+}
+
+fn ApplyMigrationFiles(&store orm.MigrationStore, $files own collections.List<orm.MigrationFile>) i32 {
+    var pending = files
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(migration): {
+                const status = ApplyMigrationFile(&store, $migration)
+                if status != 0 return status
+            }
+            None: {}
+        }
+    }
+    0
+}
+
+fn ApplyMigrationFile(&store orm.MigrationStore, $migration orm.MigrationFile) i32 {
+    const orm.MigrationFile { Id Tables } = migration
+    const applied = orm.ApplyMigration(&store, Id, $Tables) else failure {
+        return reportError("Could not apply migration " + Id + ".\n")
+    }
+    const message = if applied { "Applied migration " } else { "Already applied migration " }
+    io.WriteStdoutText(message + Id + ".\n") else { return 1 }
+    0
+}
+
+fn reportError(message String) i32 {
+    discard io.WriteStderrText(message)
+    1
+}

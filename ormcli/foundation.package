@@ -6,3 +6,4 @@ fcs strict
 source src
 dependency orm 0.1.0 path ../orm
 dependency orm.sqlite 0.1.0 path ../sqlite
+dependency orm.tooling 0.1.0 path ../tooling

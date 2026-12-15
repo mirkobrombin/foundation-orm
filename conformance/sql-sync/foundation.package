@@ -8,3 +8,4 @@ test_source tests
 dependency orm 0.1.0 path ../../orm
 dependency orm.postgresql 0.1.0 path ../../postgresql
 dependency orm.sqlite 0.1.0 path ../../sqlite
+dependency orm.tooling 0.1.0 path ../../tooling

@@ -1,9 +1,9 @@
 package ormcli
 
 import orm
+import orm.tooling
 import orm.sqlite
 import std.collections
-import std.io
 import std.text
 
 fn updateDatabase(database String, id String, beforePath String, afterPath String) i32 {
@@ -13,26 +13,15 @@ fn updateDatabase(database String, id String, beforePath String, afterPath Strin
     tables.PushFront($plan)
     const opened = openMigrationDatabase(database) else message { return reportError(message) }
     var provider = opened
-    applyMigrationFile(&provider, orm.MigrationFile { Id = text.Copy(id) Tables = tables })
+    tooling.ApplyMigrationFile(&provider, orm.MigrationFile { Id = text.Copy(id) Tables = tables })
 }
 
 fn updateFromFiles(args [String]) i32 {
     if args[2] == "" return reportError("A database path is required.\n")
-    const files = loadMigrationFiles(args, 4) else message { return reportError(message) }
-    var pending = files
-
+    const files = tooling.LoadMigrationFiles(args, 4) else message { return reportError(message) }
     const opened = openMigrationDatabase(args[2]) else message { return reportError(message) }
     var provider = opened
-    while !pending.IsEmpty() {
-        match pending.PopFront() {
-            Some(migration): {
-                const status = applyMigrationFile(&provider, $migration)
-                if status != 0 return status
-            }
-            None: {}
-        }
-    }
-    0
+    tooling.ApplyMigrationFiles(&provider, $files)
 }
 
 fn openMigrationDatabase(database String) Result<own sqlite.Provider, String> {
@@ -44,14 +33,4 @@ fn openMigrationDatabase(database String) Result<own sqlite.Provider, String> {
         return .Err("Could not enable SQLite foreign keys.\n")
     }
     .Ok($provider)
-}
-
-fn applyMigrationFile(&provider sqlite.Provider, $migration orm.MigrationFile) i32 {
-    const orm.MigrationFile { Id Tables } = migration
-    const applied = orm.ApplyMigration(&provider, Id, $Tables) else failure {
-        return reportError("Could not apply migration " + Id + ".\n")
-    }
-    const message = if applied { "Applied migration " } else { "Already applied migration " }
-    io.WriteStdoutText(message + Id + ".\n") else { return 1 }
-    0
 }
