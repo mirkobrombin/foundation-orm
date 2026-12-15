@@ -3,6 +3,7 @@ package orm.odbc
 import orm
 import std.collections
 import std.env
+import std.text
 
 test "MySQL ODBC batch insert preserves defaults and isolates a failed run in a savepoint" {
     const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
@@ -43,7 +44,7 @@ fn verifyOdbcBatch(&provider Provider, table String) void {
     expect(match item.Get("label") { Some(value): value.Text == "default" None: false })
 
     provider.Begin() else { panic("cannot begin caller transaction") }
-    provider.Insert(table, orm.Value { Kind = .Integer Integer = 4 }, orm.NewRow()) else {
+    provider.Insert(text.Copy(table), orm.Value { Kind = .Integer Integer = 4 }, orm.NewRow()) else {
         panic("cannot insert caller transaction row")
     }
     var invalid = collections.NewList<orm.Row>()
