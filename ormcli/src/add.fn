@@ -1,19 +1,42 @@
 package ormcli
 
 import orm
+import orm.tooling
 import std.collections
 import std.fs
+import std.io
 import std.text
 
 fn addMigration(id String, beforePath String, afterPath String, output String) i32 {
-    if id == "" || output == "" return reportError("A migration ID and output path are required.\n")
-    const exists = fs.Exists(output) else failure {
-        return reportError("Could not check migration path " + text.Copy(output) + ".\n")
-    }
-    if exists return reportError("Migration file already exists at " + text.Copy(output) + ".\n")
+    checkOutput(id, output) else message { return reportError(message) }
     const plan = loadMigration(beforePath, afterPath) else message { return reportError(message) }
     var tables = collections.NewList<orm.TableMigration>()
     tables.PushFront($plan)
+    saveMigration(id, output, $tables)
+}
+
+fn addSchemaMigration(id String, beforeDirectory String, afterDirectory String, output String) i32 {
+    checkOutput(id, output) else message { return reportError(message) }
+    const before = tooling.LoadSchemaSet(beforeDirectory) else message { return reportError(message) }
+    const after = tooling.LoadSchemaSet(afterDirectory) else message { return reportError(message) }
+    const tables = tooling.PlanSchemaSet($before, $after)
+    if tables.IsEmpty() {
+        io.WriteStdoutText("No changes detected. Schema is up to date.\n") else { return 1 }
+        return 0
+    }
+    saveMigration(id, output, $tables)
+}
+
+fn checkOutput(id String, output String) Result<void, String> {
+    if id == "" || output == "" return .Err("A migration ID and output path are required.\n")
+    const exists = fs.Exists(output) else failure {
+        return .Err("Could not check migration path " + text.Copy(output) + ".\n")
+    }
+    if exists return .Err("Migration file already exists at " + text.Copy(output) + ".\n")
+    .Ok
+}
+
+fn saveMigration(id String, output String, $tables own collections.List<orm.TableMigration>) i32 {
     orm.WriteMigrationFile(output, orm.MigrationFile { Id = text.Copy(id) Tables = tables }, 16777216) else failure {
         return reportError("Could not write migration " + text.Copy(output) + ".\n")
     }

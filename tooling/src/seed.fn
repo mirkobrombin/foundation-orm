@@ -69,8 +69,8 @@ fn ApplySeedDirectory(&store orm.SeedStore, $plan SeedDirectoryPlan) Result<void
 fn loadSeedTables(
     modelsDirectory String, seedsDirectory String, &history orm.SeedSnapshot, &active orm.Row
 ) Result<own collections.List<orm.SeedTable>, String> {
-    const modelFiles = seedJsonFiles(modelsDirectory) else message { return .Err(message) }
-    const seedFiles = seedJsonFiles(seedsDirectory) else message { return .Err(message) }
+    const modelFiles = jsonFiles(modelsDirectory) else message { return .Err(message) }
+    const seedFiles = jsonFiles(seedsDirectory) else message { return .Err(message) }
     var names = seedFiles
     var sources = orm.NewRow()
     while !names.IsEmpty() {
@@ -144,7 +144,7 @@ fn loadSeedTables(
     .Ok($ordered)
 }
 
-fn seedJsonFiles(directory String) Result<own collections.List<String>, String> {
+fn jsonFiles(directory String) Result<own collections.List<String>, String> {
     const opened = fs.OpenDir(directory) else failure {
         return .Err("Could not open directory " + text.Copy(directory) + ".\n")
     }

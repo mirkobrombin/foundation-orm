@@ -1,0 +1,107 @@
+package orm.tooling
+
+import orm
+import std.collections
+import std.path
+import std.text
+
+fn LoadSchemaSet(directory String) Result<own collections.List<orm.Snapshot>, String> {
+    const files = jsonFiles(directory) else message { return .Err(message) }
+    var pending = files
+    var snapshots = collections.NewList<orm.Snapshot>()
+    var tables = orm.NewRow()
+    while !pending.IsEmpty() {
+        const name = match pending.PopFront() { Some(value): value None: { break } }
+        const filename = path.Join(directory, name)
+        const snapshot = orm.ReadSnapshot(filename, 16777216) else {
+            return .Err("Could not read schema snapshot " + filename + ".\n")
+        }
+        if snapshot.Table == "" || snapshot.Columns.IsEmpty() {
+            return .Err("Missing table name or columns in " + filename + ".\n")
+        }
+        match tables.Get(snapshot.Table) {
+            Some(value): { return .Err("Duplicate schema snapshot for " + text.Copy(snapshot.Table) + ".\n") }
+            None: tables.Set(text.Copy(snapshot.Table), orm.Value { Kind = .Null })
+        }
+        snapshots.PushFront($snapshot)
+    }
+    .Ok(reverseSnapshots($snapshots))
+}
+
+fn PlanSchemaSet(
+    $current own collections.List<orm.Snapshot>, $target own collections.List<orm.Snapshot>
+) own collections.List<orm.TableMigration> {
+    var baseline = current
+    var desired = target
+    var retained = collections.NewList<orm.TableMigration>()
+    while !desired.IsEmpty() {
+        const snapshot = match desired.PopFront() { Some(value): value None: { break } }
+        const currentTable = takeSnapshot(&baseline, snapshot.Table)
+        const previous = match currentTable {
+            Some(existing): existing
+            None: orm.Snapshot { Table = text.Copy(snapshot.Table) Columns = collections.NewList<orm.ColumnDef>() }
+        }
+        const planned = orm.PlanSnapshotDiff($previous, $snapshot) else {
+            panic("matched schema snapshots have different names")
+        }
+        keepSchemaChange(&retained, $planned)
+    }
+    const empty [0]orm.ColumnDef = []
+    var result = collections.NewList<orm.TableMigration>()
+    while !baseline.IsEmpty() {
+        match baseline.PopFront() {
+            Some(snapshot): result.PushFront(orm.PlanSnapshot($snapshot, empty))
+            None: {}
+        }
+    }
+    while !retained.IsEmpty() {
+        match retained.PopFront() {
+            Some(plan): result.PushFront($plan)
+            None: {}
+        }
+    }
+    result
+}
+
+fn takeSnapshot(&tables collections.List<orm.Snapshot>, table String) Option<orm.Snapshot> {
+    var earlier = collections.NewList<orm.Snapshot>()
+    var found Option<orm.Snapshot> = .None
+    while !tables.IsEmpty() {
+        const snapshot = match tables.PopFront() { Some(value): value None: { break } }
+        if snapshot.Table == table {
+            found = .Some($snapshot)
+            break
+        }
+        earlier.PushFront($snapshot)
+    }
+    while !earlier.IsEmpty() {
+        match earlier.PopFront() {
+            Some(snapshot): tables.PushFront($snapshot)
+            None: {}
+        }
+    }
+    found
+}
+
+fn reverseSnapshots($items own collections.List<orm.Snapshot>) own collections.List<orm.Snapshot> {
+    var pending = items
+    var ordered = collections.NewList<orm.Snapshot>()
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(snapshot): ordered.PushFront($snapshot)
+            None: {}
+        }
+    }
+    ordered
+}
+
+fn keepSchemaChange(&retained collections.List<orm.TableMigration>, $plan orm.TableMigration) void {
+    const orm.TableMigration { Table Change Indexes } = plan
+    const change orm.TableChange = match Change {
+        Unchanged: { return }
+        Create(columns): .Create($columns)
+        Alter(operations): .Alter($operations)
+        Drop: .Drop
+    }
+    retained.PushFront(orm.TableMigration { Table = Table Change = change Indexes = Indexes })
+}

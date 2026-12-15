@@ -4,7 +4,7 @@ target linux
 package orm 0.1.0 sha256:4f0456dce134f72a6e3662d5ce6a80d87ccfd98b742c8e4206d802160d1fe66d path ../orm
 package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 path ../cmemory
 package orm.sqlite 0.1.0 sha256:0e39cca0a4c742ad0ccc24e5362703c82a10edc1ad63446f14f2e0d048490b10 path ../sqlite
-package orm.tooling 0.1.0 sha256:186f2c56bffec749d5c31a60f3d5c5be1270550ee8a935d949a342dee2685f72 path ../tooling
+package orm.tooling 0.1.0 sha256:0f50949176808b9c42e751d40783f9d8053babe09dd4832e14a4b0c4cad47f27 path ../tooling
 edge orm.sqlite orm
 edge orm.sqlite orm.cmemory
 edge orm.tooling orm

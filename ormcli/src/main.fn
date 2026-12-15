@@ -15,6 +15,7 @@ fn main(args [String]) i32 {
         "       orm database scaffold <database>\n" +
         "       orm database sync <source-database> <destination-database>\n" +
         "       orm migrations add <id> <from-snapshot> <to-snapshot> <output>\n" +
+        "       orm migrations add --schema-set <id> <from-directory> <to-directory> <output>\n" +
         "       orm migrations script <dialect> <from-snapshot> <to-snapshot>\n" +
         "       orm migrations script <dialect> [--idempotent] --files <migration> [migration ...]\n" +
         "       orm migrations list [--database <database>] <migration> [migration ...]\n" +
@@ -51,6 +52,9 @@ fn main(args [String]) i32 {
     }
     if len(args) == 5 && args[0] == "migrations" && args[1] == "script" {
         return migrationScript(args[2], args[3], args[4])
+    }
+    if len(args) == 7 && args[0] == "migrations" && args[1] == "add" && args[2] == "--schema-set" {
+        return addSchemaMigration(args[3], args[4], args[5], args[6])
     }
     if len(args) == 6 && args[0] == "migrations" && args[1] == "add" {
         return addMigration(args[2], args[3], args[4], args[5])
