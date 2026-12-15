@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/mongodb.yml'
+      - 'cmemory/**'
       - 'mongodb/**'
       - 'conformance/**'
   workflow_dispatch:

@@ -2,10 +2,12 @@ format foundation.lock/v1
 root orm.conformance.mongodb 0.1.0
 target linux
 package orm 0.1.0 sha256:4f0456dce134f72a6e3662d5ce6a80d87ccfd98b742c8e4206d802160d1fe66d path ../../orm
+package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 path ../../cmemory
 package orm.conformance 0.1.0 sha256:f289cb8eae016f62fc9b858b396687b9a7c6373baeb30962ae247ba160856492 path ..
-package orm.mongodb 0.1.0 sha256:5a51bc871f18cd71e83bc17bf1057f3ed55b8597f845f9198dbbb0745bf7729f path ../../mongodb
+package orm.mongodb 0.1.0 sha256:f52bec7239b04246cee5462c62eab147eb84330acf16fbaad2f3823793d8cbd4 path ../../mongodb
 edge orm.conformance orm
 edge orm.conformance.mongodb orm
 edge orm.conformance.mongodb orm.conformance
 edge orm.conformance.mongodb orm.mongodb
 edge orm.mongodb orm
+edge orm.mongodb orm.cmemory

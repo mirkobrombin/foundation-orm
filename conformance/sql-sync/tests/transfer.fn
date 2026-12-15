@@ -1,0 +1,12 @@
+package orm.conformance.sqlsync
+
+import std.env
+
+test "SQLite and PostgreSQL sync shared rows in both directions" {
+    const configured = env.Get("ORM_POSTGRESQL_TEST_DSN") else { panic("cannot read PostgreSQL test DSN") }
+    const dsn = match configured {
+        Some(value): value
+        None: { panic("set ORM_POSTGRESQL_TEST_DSN for SQL sync tests") }
+    }
+    TransferSQLitePostgreSQL(dsn) else message { panic(message) }
+}

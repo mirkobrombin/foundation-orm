@@ -1,5 +1,6 @@
 package orm.postgresql
 
+import orm.cmemory
 import orm
 import std.collections
 
@@ -34,7 +35,7 @@ methods Connection {
                 self.handle, statement, arguments.count, null<*const u32>(),
                 pointerCast<*const *const u8>(arguments.values), null<*const i32>(), null<*const i32>(), 0
             )
-            release(statement)
+            cmemory.Release(statement)
             if sent == 0 return .Err(.Native(1))
             if singleRows(self.handle) == 1 return .Ok
         }

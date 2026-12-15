@@ -1,5 +1,6 @@
 package orm.sqlite
 
+import orm.cmemory
 import std.bytes
 import std.text
 
@@ -41,7 +42,7 @@ struct Connection {
             if result == 0 && !isNull(tail) {
                 trailing = hasTrailingSql(tail)
             }
-            release(input)
+            cmemory.Release(input)
             if result != 0 return .Err(.Native(result))
             if isNull(handle) return .Err(.EmptyStatement)
             if trailing {
@@ -84,7 +85,7 @@ struct Statement {
         // SAFETY: the malloc allocation is transferred to SQLite. With a non-null
         // SAFETY: With non-null input and byte count, SQLite calls release even when binding fails.
         unsafe {
-            return status(bindText(self.handle, index, input, length, release, 1))
+            return status(bindText(self.handle, index, input, length, cmemory.Release, 1))
         }
     }
 
@@ -159,7 +160,7 @@ fn openConnection(path String, readOnly bool) Result<own Connection, Error> {
         } else {
             openDatabase(input, addressOf(handle))
         }
-        release(input)
+        cmemory.Release(input)
         if result != 0 {
             if !isNull(handle) {
                 discard closeDatabase(handle)
@@ -181,10 +182,10 @@ fn copyText(value String, rejectNul bool) Result<*u8, Error> {
     const data = bytes.FromText(value)
     // SAFETY: allocate one additional byte, copy the complete string and write its terminator.
     unsafe {
-        const buffer = allocate(usize.From(length + 1))
+        const buffer = cmemory.Allocate(usize.From(length + 1))
         if isNull(buffer) return .Err(.Allocation)
         data.CopyToRaw(buffer, length + 1) else failure {
-            release(buffer)
+            cmemory.Release(buffer)
             return .Err(.InvalidText)
         }
         *(buffer + usize.From(length)) = 0
@@ -268,13 +269,13 @@ methods Statement {
         const length = value.Len() else failure { return .Err(.InvalidText) }
         // SAFETY: allocate at least one byte to distinguish an empty blob from SQL NULL.
         unsafe {
-            const data = allocate(usize.From(length + 1))
+            const data = cmemory.Allocate(usize.From(length + 1))
             if isNull(data) return .Err(.Allocation)
             value.CopyToRaw(data, length + 1) else failure {
-                release(data)
+                cmemory.Release(data)
                 return .Err(.InvalidText)
             }
-            return status(bindBlob(self.handle, index, data, length, release))
+            return status(bindBlob(self.handle, index, data, length, cmemory.Release))
         }
     }
 

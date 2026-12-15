@@ -1,5 +1,6 @@
 package orm.mongodb
 
+import orm.cmemory
 import std.bytes
 import std.json
 import std.text
@@ -89,7 +90,7 @@ struct Client {
         // SAFETY: the command and database string stay live during the synchronous call.
         unsafe {
             const success = simpleCommand(self.handle, name, command.handle, null<*const void>(), null<*void>(), null<*void>())
-            release(name)
+            cmemory.Release(name)
             if !success return .Err(.WriteFailed)
         }
         .Ok
@@ -112,14 +113,14 @@ struct Client {
         const schema = copyText(database) else failure { return .Err(failure) }
         const table = copyText(name) else failure {
             // SAFETY: the first name was allocated locally and has not been passed to libmongoc.
-            unsafe { release(schema) }
+            unsafe { cmemory.Release(schema) }
             return .Err(failure)
         }
         // SAFETY: collectionFor copies the two NUL-terminated names and allocates its own handle.
         unsafe {
             const handle = collectionFor(self.handle, schema, table)
-            release(schema)
-            release(table)
+            cmemory.Release(schema)
+            cmemory.Release(table)
             if isNull(handle) return .Err(.Allocation)
             return .Ok(own collection { handle = handle })
         }
@@ -133,7 +134,7 @@ fn Open(uri String) Result<own Client, Error> {
     unsafe {
         initializeDriver()
         const handle = openClient(source)
-        release(source)
+        cmemory.Release(source)
         if isNull(handle) return .Err(.InvalidConnection)
         return .Ok(own Client { handle = handle })
     }
@@ -209,7 +210,7 @@ fn parseDocument(source String) Result<own bsonDocument, Error> {
     // SAFETY: libbson reads the input only during parsing and owns the returned BSON buffer.
     unsafe {
         const handle = bsonFromJson(input, -1, null<*void>())
-        release(input)
+        cmemory.Release(input)
         if isNull(handle) return .Err(.InvalidDocument)
         return .Ok(own bsonDocument { handle = handle })
     }
@@ -241,10 +242,10 @@ fn copyText(value String) Result<*u8, Error> {
     const data = bytes.FromText(value)
     // SAFETY: allocate the entire text buffer plus its terminator.
     unsafe {
-        const output = allocate(usize.From(length + 1))
+        const output = cmemory.Allocate(usize.From(length + 1))
         if isNull(output) return .Err(.Allocation)
         data.CopyToRaw(output, length + 1) else {
-            release(output)
+            cmemory.Release(output)
             return .Err(.InvalidText)
         }
         *(output + usize.From(length)) = 0

@@ -1,11 +1,12 @@
 package orm.mongodb
 
+import orm.cmemory
 struct bsonDiagnostic {
     data *u8
 
     fn drop(&self) void {
         // SAFETY: this value owns one native diagnostic buffer.
-        unsafe { release(self.data) }
+        unsafe { cmemory.Release(self.data) }
     }
 
     fn failure(self) Error {
@@ -22,7 +23,7 @@ struct bsonDiagnostic {
 fn writeDiagnostic() Result<own bsonDiagnostic, Error> {
     // SAFETY: bson_error_t uses 512 bytes and malloc supplies its required alignment.
     unsafe {
-        const data = allocate(512)
+        const data = cmemory.Allocate(512)
         if isNull(data) return .Err(.Allocation)
         const offset usize = 4
         *pointerCast<*u32>(data + offset) = 0

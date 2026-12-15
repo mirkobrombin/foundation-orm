@@ -1,5 +1,6 @@
 package orm.odbc
 
+import orm.cmemory
 import std.bytes
 import std.text
 
@@ -44,13 +45,13 @@ struct Connection {
         const input = copyText(sql) else failure { return .Err(failure) }
         const prepared = self.allocateStatement() else failure {
             // SAFETY: the SQL buffer has not been passed to a driver.
-            unsafe { release(input) }
+            unsafe { cmemory.Release(input) }
             return .Err(failure)
         }
         // SAFETY: the prepared handle and NUL-terminated input are live through SQLExecDirect.
         unsafe {
             const status = executeDirect(prepared.handle, input, -3)
-            release(input)
+            cmemory.Release(input)
             if !succeeded(status) && status != 100 return .Err(diagnostic(3, prepared.handle, status))
         }
         prepared.Affected()
@@ -99,14 +100,14 @@ fn Open(options String) Result<own Connection, Error> {
         var env = null<*void>()
         const allocated = allocateHandle(1, null<*void>(), addressOf(env))
         if !succeeded(allocated) {
-            release(input)
+            cmemory.Release(input)
             return .Err(.Native(allocated))
         }
         const configured = environmentAttribute(env, 200, pointerFromAddress<*void>(3), 0)
         if !succeeded(configured) {
             const failure = diagnostic(1, env, configured)
             discard releaseHandle(1, env)
-            release(input)
+            cmemory.Release(input)
             return .Err($failure)
         }
         var handle = null<*void>()
@@ -114,13 +115,13 @@ fn Open(options String) Result<own Connection, Error> {
         if !succeeded(assigned) {
             const failure = diagnostic(1, env, assigned)
             discard releaseHandle(1, env)
-            release(input)
+            cmemory.Release(input)
             return .Err($failure)
         }
         const connected = driverConnect(
             handle, null<*void>(), input, -3, null<*u8>(), 0, null<*i16>(), 0
         )
-        release(input)
+        cmemory.Release(input)
         if !succeeded(connected) {
             const failure = diagnostic(2, handle, connected)
             discard releaseHandle(2, handle)
@@ -160,10 +161,10 @@ fn copyText(value String) Result<*u8, Error> {
     const data = bytes.FromText(value)
     // SAFETY: the buffer has space for the text and its terminator.
     unsafe {
-        const pointer = allocate(usize.From(length + 1))
+        const pointer = cmemory.Allocate(usize.From(length + 1))
         if isNull(pointer) return .Err(.Allocation)
         data.CopyToRaw(pointer, length + 1) else {
-            release(pointer)
+            cmemory.Release(pointer)
             return .Err(.InvalidText)
         }
         *(pointer + usize.From(length)) = 0

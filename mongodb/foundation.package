@@ -7,6 +7,7 @@ native_library c
 native_name orm_mongodb
 source src
 dependency orm 0.1.0 path ../orm
+dependency orm.cmemory 0.1.0 path ../cmemory
 test_source tests
 native_link mongoc-1.0
 native_link bson-1.0

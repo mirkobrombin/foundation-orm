@@ -1,8 +1,5 @@
 package orm.postgresql
 
-extern c fn allocate(size usize) *u8 as malloc
-extern c fn allocateZeroed(count usize, size usize) *void as calloc
-extern c fn release(data *void) void as free
 extern c fn cLength(value *const u8) usize as strlen
 
 extern c fn connect(options *const u8) *void as PQconnectdb

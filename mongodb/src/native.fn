@@ -1,7 +1,5 @@
 package orm.mongodb
 
-extern c fn allocate(size usize) *u8 as malloc
-extern c fn release(data *void) void as free
 
 extern c fn initializeDriver() void as mongoc_init
 extern c fn openClient(uri *const u8) *void as mongoc_client_new

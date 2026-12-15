@@ -1,0 +1,5 @@
+package orm.cmemory
+
+extern c fn Allocate(size usize) *u8 as malloc
+extern c fn AllocateZeroed(count usize, size usize) *void as calloc
+extern c fn Release(data *void) void as free

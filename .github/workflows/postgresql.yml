@@ -4,8 +4,10 @@ on:
   push:
     paths:
       - '.github/workflows/postgresql.yml'
+      - 'cmemory/**'
       - 'orm/**'
       - 'postgresql/**'
+      - 'conformance/sql-sync/**'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +37,7 @@ jobs:
       - uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
         with:
           foundation-version: 1.4.14
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpq-dev
-      - run: foundationc test postgresql
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpq-dev libsqlite3-dev
+      - run: foundationc test postgresql && foundationc test conformance/sql-sync
         env:
           ORM_POSTGRESQL_TEST_DSN: postgres://postgres:orm-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/orm

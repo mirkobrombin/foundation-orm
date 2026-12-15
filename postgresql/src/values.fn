@@ -1,5 +1,6 @@
 package orm.postgresql
 
+import orm.cmemory
 import orm
 import std.bytes
 import std.collections
@@ -126,7 +127,7 @@ fn parseBinary(value String) Result<orm.Value, orm.StoreError> {
     unsafe {
         var size usize = 0
         const raw = unescapeBytea(input, addressOf(size))
-        release(input)
+        cmemory.Release(input)
         if isNull(raw) return .Err(.UnsupportedValue)
         const copied = bytes.CopyFromRaw(raw, u64.From(size))
         freeMemory(raw)

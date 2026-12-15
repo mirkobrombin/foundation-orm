@@ -1,5 +1,6 @@
 package orm.odbc
 
+import orm.cmemory
 import std.bytes
 import std.collections
 import std.text
@@ -24,8 +25,8 @@ struct binding {
     fn drop(&self) void {
         // SAFETY: this value owns both native allocations.
         unsafe {
-            release(self.data)
-            release(self.indicator)
+            cmemory.Release(self.data)
+            cmemory.Release(self.indicator)
         }
     }
 
@@ -63,7 +64,7 @@ methods Connection {
         // SAFETY: ODBC reads the NUL-terminated command only during preparation.
         unsafe {
             const status = prepareNative(prepared.handle, input, -3)
-            release(input)
+            cmemory.Release(input)
             if !succeeded(status) return .Err(diagnostic(3, prepared.handle, status))
         }
         .Ok($prepared)
@@ -161,11 +162,11 @@ fn bindingStorage(
     const width = usize.From(size) else { return .Err(.Allocation) }
     // SAFETY: both allocations are transferred into the returned buffer or released on failure.
     unsafe {
-        const data = allocate(allocationSize)
+        const data = cmemory.Allocate(allocationSize)
         if isNull(data) return .Err(.Allocation)
-        const indicator = pointerCast<*i64>(allocate(sizeOf<i64>()))
+        const indicator = pointerCast<*i64>(cmemory.Allocate(sizeOf<i64>()))
         if isNull(indicator) {
-            release(data)
+            cmemory.Release(data)
             return .Err(.Allocation)
         }
         *indicator = length

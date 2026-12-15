@@ -1,5 +1,6 @@
 package orm.postgresql
 
+import orm.cmemory
 import orm
 import std.bytes
 import std.collections
@@ -37,7 +38,7 @@ struct Connection {
                 self.handle, command, arguments.count, null<*const u32>(),
                 pointerCast<*const *const u8>(arguments.values), null<*const i32>(), null<*const i32>(), 0
             )
-            release(command)
+            cmemory.Release(command)
             if isNull(result) return .Err(.ConnectionFailed)
             const status = resultStatus(result)
             if status == 1 || status == 2 return .Ok(own ResultSet { handle = result })
@@ -55,19 +56,19 @@ fn Open(options String) Result<own Connection, Error> {
     const encoding = copyText("UTF8") else failure { return .Err(failure) }
     const input = copyText(options) else failure {
         // SAFETY: encoding is still owned here.
-        unsafe { release(encoding) }
+        unsafe { cmemory.Release(encoding) }
         return .Err(failure)
     }
     // SAFETY: inputs are NUL-terminated. Release the handle unless ownership is transferred.
     unsafe {
         const handle = connect(input)
-        release(input)
+        cmemory.Release(input)
         if isNull(handle) {
-            release(encoding)
+            cmemory.Release(encoding)
             return .Err(.ConnectionFailed)
         }
         const ready = connectionStatus(handle) == 0 && setEncoding(handle, encoding) == 0
-        release(encoding)
+        cmemory.Release(encoding)
         if !ready {
             close(handle)
             return .Err(.ConnectionFailed)
@@ -86,10 +87,10 @@ struct parameters {
         unsafe {
             var index usize = 0
             while index < self.initialized {
-                release(*(self.values + index))
+                cmemory.Release(*(self.values + index))
                 index += 1
             }
-            release(self.values)
+            cmemory.Release(self.values)
         }
     }
 
@@ -117,7 +118,7 @@ fn prepareParameters($parameters own collections.List<Option<String>>) Result<ow
     unsafe {
         if count == 0 return .Ok(own parameters { values = null<**u8>() count = 0 })
         const capacity = usize.From(count) else failure { return .Err(.Allocation) }
-        const slots = pointerCast<**u8>(allocateZeroed(capacity, sizeOf<*u8>()))
+        const slots = pointerCast<**u8>(cmemory.AllocateZeroed(capacity, sizeOf<*u8>()))
         if isNull(slots) return .Err(.Allocation)
         var arguments = own parameters { values = slots count = count }
         while !pending.IsEmpty() {
@@ -143,10 +144,10 @@ fn copyText(value String) Result<*u8, Error> {
     const data = bytes.FromText(value)
     // SAFETY: reserve enough space for the payload and the terminator.
     unsafe {
-        const buffer = allocate(usize.From(length + 1))
+        const buffer = cmemory.Allocate(usize.From(length + 1))
         if isNull(buffer) return .Err(.Allocation)
         data.CopyToRaw(buffer, length + 1) else failure {
-            release(buffer)
+            cmemory.Release(buffer)
             return .Err(.InvalidText)
         }
         *(buffer + usize.From(length)) = 0

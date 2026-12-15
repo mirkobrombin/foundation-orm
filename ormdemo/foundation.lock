@@ -2,7 +2,9 @@ format foundation.lock/v1
 root ormdemo 0.1.0
 target linux
 package orm 0.1.0 sha256:4f0456dce134f72a6e3662d5ce6a80d87ccfd98b742c8e4206d802160d1fe66d path ../orm
-package orm.sqlite 0.1.0 sha256:374f4936c826bf08fd0a4d2e17c66af22d0e508916b476b1a73acc180b1ff35b path ../sqlite
+package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 path ../cmemory
+package orm.sqlite 0.1.0 sha256:0e39cca0a4c742ad0ccc24e5362703c82a10edc1ad63446f14f2e0d048490b10 path ../sqlite
 edge orm.sqlite orm
+edge orm.sqlite orm.cmemory
 edge ormdemo orm
 edge ormdemo orm.sqlite

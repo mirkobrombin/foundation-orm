@@ -1,0 +1,60 @@
+package orm.conformance.sqlsync
+
+import orm
+import orm.postgresql
+import orm.sqlite
+
+fn TransferSQLitePostgreSQL(dsn String) Result<void, String> {
+    const local = sqlite.OpenProvider(":memory:") else { return .Err("Cannot open SQLite fixture") }
+    const remote = postgresql.OpenProvider(dsn) else { return .Err("Cannot open PostgreSQL fixture") }
+    var source = local
+    var dest = remote
+    source.Schema("CREATE TABLE documents (id INTEGER PRIMARY KEY, label TEXT, payload BLOB)") else {
+        return .Err("Cannot create source table")
+    }
+    source.Schema("INSERT INTO documents VALUES (1,'updated',X'00FF'),(2,'new',NULL)") else {
+        return .Err("Cannot populate source table")
+    }
+    dest.Schema("CREATE SCHEMA orm_cross_sync") else { return .Err("Cannot create PostgreSQL schema") }
+    dest.Schema("SET search_path TO orm_cross_sync") else { return .Err("Cannot select PostgreSQL schema") }
+    dest.Schema("CREATE TABLE documents (id BIGINT PRIMARY KEY, label TEXT, payload BYTEA, local TEXT DEFAULT 'local')") else {
+        return .Err("Cannot create destination table")
+    }
+    dest.Schema("INSERT INTO documents VALUES (1,'old',NULL,'retain'),(3,'local row',NULL,'retain')") else {
+        return .Err("Cannot populate destination table")
+    }
+    const sourceSchema = source.ReadSyncSchema() else { return .Err("Cannot read SQLite schema") }
+    const destSchema = dest.ReadSyncSchema() else { return .Err("Cannot read PostgreSQL schema") }
+    orm.SyncDatabase(&source, &dest, $sourceSchema, $destSchema) else { return .Err("SQLite to PostgreSQL sync failed") }
+    checkRow(&dest, 1, "updated", "AP8=", "retain") else failure { return .Err($failure) }
+    checkRow(&dest, 2, "new", "", "local") else failure { return .Err($failure) }
+    checkRow(&dest, 3, "local row", "", "retain") else failure { return .Err($failure) }
+
+    dest.Schema("UPDATE documents SET label = 'returned' WHERE id = 1") else { return .Err("Cannot update PostgreSQL source") }
+    const reverseSource = dest.ReadSyncSchema() else { return .Err("Cannot read PostgreSQL source") }
+    const reverseDest = source.ReadSyncSchema() else { return .Err("Cannot read SQLite destination") }
+    orm.SyncDatabase(&dest, &source, $reverseSource, $reverseDest) else { return .Err("PostgreSQL to SQLite sync failed") }
+    checkRow(&source, 1, "returned", "AP8=", "") else failure { return .Err($failure) }
+    checkRow(&source, 3, "local row", "", "") else failure { return .Err($failure) }
+    dest.Schema("DROP SCHEMA orm_cross_sync CASCADE") else { return .Err("Cannot remove cross-engine fixture") }
+    .Ok
+}
+
+fn checkRow(&provider orm.Provider, id i64, label String, payload String, local String) Result<void, String> {
+    const found = provider.Find("documents", orm.Value { Kind = .Integer Integer = id }) else {
+        return .Err("Cannot read cross-engine row")
+    }
+    var row = match found { Some(item): item None: { return .Err("Cross-engine row missing") } }
+    if !matchesText(&row, "label", label) return .Err("Cross-engine label differs")
+    if local != "" && !matchesText(&row, "local", local) return .Err("Destination-owned field differs")
+    const matches = match row.Get("payload") {
+        Some(value): match value.Kind { Binary: value.Text == payload Null: payload == "" _: false }
+        None: false
+    }
+    if !matches return .Err("Cross-engine binary value differs")
+    .Ok
+}
+
+fn matchesText(&row orm.Row, column String, expected String) bool {
+    match row.Get(column) { Some(value): value.Text == expected None: false }
+}

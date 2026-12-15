@@ -1,7 +1,5 @@
 package orm.sqlite
 
-extern c fn allocate(size usize) *u8 as malloc
-extern c fn release(data *u8) void as free
 
 extern c fn openDatabase(path *const u8, db **void) i32 as sqlite3_open
 extern c fn openDatabaseWithFlags(path *const u8, db **void, flags i32, vfs *const u8) i32 as sqlite3_open_v2
@@ -24,7 +22,7 @@ extern c fn bindText(
     index i32,
     data *const u8,
     size u64,
-    destroy extern c fn(*u8) void,
+    destroy extern c fn(*void) void,
     encoding u8
 ) i32 as sqlite3_bind_text64
 extern c fn columnInteger(statement *void, column i32) i64 as sqlite3_column_int64
@@ -39,7 +37,7 @@ extern c fn lastRowId(db *void) i64 as sqlite3_last_insert_rowid
 extern c fn changeCount(db *void) i64 as sqlite3_changes64
 extern c fn bindReal(statement *void, index i32, value f64) i32 as sqlite3_bind_double
 extern c fn bindBlob(
-    statement *void, index i32, data *const u8, size u64, destroy extern c fn(*u8) void
+    statement *void, index i32, data *const u8, size u64, destroy extern c fn(*void) void
 ) i32 as sqlite3_bind_blob64
 extern c fn columnReal(statement *void, column i32) f64 as sqlite3_column_double
 extern c fn columnBlob(statement *void, column i32) *const u8 as sqlite3_column_blob

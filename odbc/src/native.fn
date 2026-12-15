@@ -1,7 +1,5 @@
 package orm.odbc
 
-extern c fn allocate(size usize) *u8 as malloc
-extern c fn release(data *void) void as free
 
 extern c fn allocateHandle(kind i16, parent *void, output **void) i16 as SQLAllocHandle
 extern c fn releaseHandle(kind i16, handle *void) i16 as SQLFreeHandle
