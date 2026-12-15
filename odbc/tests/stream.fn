@@ -2,6 +2,7 @@ package orm.odbc
 
 import orm
 import std.env
+import std.text
 
 test "MySQL ODBC streams bound rows and closes the cursor on early return" {
     const configured = env.Get("ORM_MYSQL_ODBC") else { panic("cannot read the MySQL fixture DSN") }
@@ -14,10 +15,25 @@ test "MySQL ODBC streams bound rows and closes the cursor on early return" {
     provider.Schema("CREATE TEMPORARY TABLE stream_items (id BIGINT PRIMARY KEY)") else {
         panic("cannot create stream fixture")
     }
-    provider.Schema("INSERT INTO stream_items VALUES (1), (2), (3)") else { panic("cannot seed stream fixture") }
+    verifyOdbcStream(&provider, "stream_items")
+}
+
+test "SQL Server ODBC streams bound rows and closes the cursor on early return" {
+    const configured = env.Get("ORM_SQLSERVER_ODBC") else { panic("cannot read the SQL Server fixture DSN") }
+    const options = match configured { Some(value): value None: { return } }
+    const opened = OpenSQLServer(options) else { panic("cannot open the native SQL Server fixture") }
+    var provider = opened
+    provider.Schema("CREATE TABLE #stream_items (id BIGINT PRIMARY KEY)") else {
+        panic("cannot create SQL Server stream fixture")
+    }
+    verifyOdbcStream(&provider, "#stream_items")
+}
+
+fn verifyOdbcStream(&provider Provider, table String) void {
+    provider.Schema("INSERT INTO " + text.Copy(table) + " VALUES (1), (2), (3)") else { panic("cannot seed stream fixture") }
 
     var count = 0
-    provider.Stream(odbcStreamQuery(), fn($row orm.Row) Result<bool, orm.StoreError> capture(&count) {
+    provider.Stream(odbcStreamQuery(table), fn($row orm.Row) Result<bool, orm.StoreError> capture(&count) {
         var fields = row
         expect(match fields.Get("id") { Some(value): value.Integer == 2 None: false })
         count += 1
@@ -25,21 +41,21 @@ test "MySQL ODBC streams bound rows and closes the cursor on early return" {
     }) else { panic("cannot read first streamed row") }
     expect(count == 1)
 
-    expect(match provider.Stream(odbcStreamQuery(), fn($row orm.Row) Result<bool, orm.StoreError> {
+    expect(match provider.Stream(odbcStreamQuery(table), fn($row orm.Row) Result<bool, orm.StoreError> {
         discard row
         .Err(.InvalidStatement)
     }) {
         Ok: false
         Err(error): match error { InvalidStatement: true _: false }
     })
-    const found = provider.Find("stream_items", orm.Value { Kind = .Integer Integer = 3 }) else {
+    const found = provider.Find(table, orm.Value { Kind = .Integer Integer = 3 }) else {
         panic("cursor prevented a second statement")
     }
     expect(match found { Some(row): true None: false })
 }
 
-fn odbcStreamQuery() orm.SelectQuery {
-    var query = orm.SelectFrom("stream_items")
+fn odbcStreamQuery(table String) orm.SelectQuery {
+    var query = orm.SelectFrom(text.Copy(table))
     query.Where(orm.Where(orm.Condition { Column = "id" Operator = .Greater Value = orm.Value {
             Kind = .Integer Integer = 1
         } }))

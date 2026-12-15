@@ -12,9 +12,21 @@ test "MySQL sync metadata reports the complete ordered key in the active databas
     }
     const opened = OpenMySQL(options) else { panic("cannot open the native MySQL fixture") }
     var provider = opened
+    verifyOdbcSyncCatalog(&provider)
+}
+
+test "SQL Server sync metadata reports the complete ordered key in the active schema" {
+    const configured = env.Get("ORM_SQLSERVER_ODBC") else { panic("cannot read the SQL Server fixture DSN") }
+    const options = match configured { Some(value): value None: { return } }
+    const opened = OpenSQLServer(options) else { panic("cannot open the native SQL Server fixture") }
+    var provider = opened
+    verifyOdbcSyncCatalog(&provider)
+}
+
+fn verifyOdbcSyncCatalog(&provider Provider) void {
     provider.Schema("CREATE TABLE sync_catalog (id BIGINT, tenant BIGINT, label VARCHAR(100) DEFAULT 'new', " +
         "PRIMARY KEY (tenant,id))") else { panic("cannot create sync catalog fixture") }
-    const observed = provider.ReadSyncSchema() else { panic("cannot read MySQL sync metadata") }
+    const observed = provider.ReadSyncSchema() else { panic("cannot read ODBC sync metadata") }
     var tables = observed
     var found = false
     while !tables.IsEmpty() {
