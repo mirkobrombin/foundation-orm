@@ -10,7 +10,7 @@ import std.text
 methods Connection {
     // Sends a compiled PostgreSQL statement and its values separately.
     fn ExecuteFragment(&self, $fragment orm.SqlFragment) Result<own ResultSet, orm.StoreError> {
-        const orm.SqlFragment { Text Parameters } = fragment
+        const orm.SqlFragment { Text Parameters } = self.queryLog.RecordFragment($fragment)
         const bindings = encodeParameters($Parameters) else failure { return .Err(failure) }
         const result = self.Execute(Text, $bindings) else failure { return .Err(storeError($failure)) }
         .Ok($result)

@@ -15,7 +15,7 @@ methods Provider {
         &self, $query orm.SelectQuery, visit fn($orm.Row) Result<bool, orm.StoreError>
     ) Result<void, orm.StoreError> {
         const sql = orm.CompileSelectChecked(.PostgreSQL, $query) else failure { return .Err(.UnsupportedQuery) }
-        const orm.SqlFragment { Text Parameters } = sql
+        const orm.SqlFragment { Text Parameters } = self.connection.queryLog.RecordFragment($sql)
         const bindings = encodeParameters($Parameters) else failure { return .Err(failure) }
         self.connection.startStream(Text, $bindings) else failure { return .Err(failure) }
         self.connection.visitRows(visit)

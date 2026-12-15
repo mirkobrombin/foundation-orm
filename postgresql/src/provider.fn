@@ -9,6 +9,10 @@ orm.SyncReader {
     connection own Connection
     primaryKeys orm.Row
 
+    fn LogQueries(&self, $log orm.QueryLog) void {
+        self.connection.queryLog = $log
+    }
+
     fn PrimaryKey(&self, $table String, $column String) void {
         self.primaryKeys.Set($table, orm.Value { Kind = .Text Text = column })
     }

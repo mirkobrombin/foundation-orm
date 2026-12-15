@@ -11,6 +11,11 @@ orm.SyncReader {
     primaryKeys orm.Row
     booleans orm.Row
     transaction bool = false
+    queryLog orm.QueryLog = orm.QueryLog {}
+
+    fn LogQueries(&self, $log orm.QueryLog) void {
+        self.queryLog = $log
+    }
 
     fn PrimaryKey(&self, $table String, $column String) void {
         self.primaryKeys.Set($table, orm.Value { Kind = .Text Text = column })
@@ -119,9 +124,11 @@ orm.SyncReader {
     }
 
     fn run(&self, sql String, $parameters own collections.List<orm.Value>) Result<void, orm.StoreError> {
+        var values = parameters
+        self.queryLog.Record(sql, &values)
         const prepared = self.connection.Prepare(sql) else failure { return .Err(storeError(failure)) }
         var statement = prepared
-        bindParameters(&statement, $parameters) else failure { return .Err(failure) }
+        bindParameters(&statement, $values) else failure { return .Err(failure) }
         const step = statement.Step() else failure { return .Err(storeError(failure)) }
         match step {
             Done: .Ok

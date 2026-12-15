@@ -1,0 +1,47 @@
+package orm
+
+import std.collections
+
+struct QueryLog {
+    Sink Option<fn(String, $own collections.List<Value>) void> = .None
+    IncludeParameterValues bool = false
+
+    fn Record(&self, sql String, &parameters collections.List<Value>) void {
+        match replace self.Sink with .None {
+            Some(write): {
+                write(sql, loggedValues(&parameters, self.IncludeParameterValues))
+                self.Sink = .Some($write)
+            }
+            None: {}
+        }
+    }
+
+    fn RecordFragment(&self, $command SqlFragment) SqlFragment {
+        const SqlFragment { Text Parameters } = command
+        var values = Parameters
+        self.Record(Text, &values)
+        SqlFragment { Text = Text Parameters = values }
+    }
+}
+
+fn loggedValues(&parameters collections.List<Value>, raw bool) own collections.List<Value> {
+    var pending = collections.NewList<Value>()
+    var logged = collections.NewList<Value>()
+    while !parameters.IsEmpty() {
+        match parameters.PopFront() {
+            Some(value): {
+                const recorded = if raw { value.Copy() } else { Value { Kind = .Text Text = "[REDACTED]" } }
+                logged.PushFront($recorded)
+                pending.PushFront($value)
+            }
+            None: {}
+        }
+    }
+    while !pending.IsEmpty() {
+        match pending.PopFront() {
+            Some(value): parameters.PushFront($value)
+            None: {}
+        }
+    }
+    inSqlOrder($logged)
+}

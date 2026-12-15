@@ -75,9 +75,11 @@ methods Provider {
     fn openCursor(
         &self, $table String, sql String, $parameters own collections.List<orm.Value>
     ) Result<own Cursor, orm.StoreError> {
+        var values = parameters
+        self.queryLog.Record(sql, &values)
         const prepared = self.connection.Prepare(sql) else failure { return .Err(storeError(failure)) }
         var statement = prepared
-        bindParameters(&statement, $parameters) else failure { return .Err(failure) }
+        bindParameters(&statement, $values) else failure { return .Err(failure) }
         .Ok(own Cursor { statement = .Some($statement) table = table booleans = self.booleans.Copy() })
     }
 }

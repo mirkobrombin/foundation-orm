@@ -9,6 +9,11 @@ struct Provider implements orm.Provider, orm.SelectReader, orm.BulkWriter, orm.U
     dialect orm.SqlDialect
     keys orm.Row
     migrationLocked bool = false
+    queryLog orm.QueryLog = orm.QueryLog {}
+
+    fn LogQueries(&self, $log orm.QueryLog) void {
+        self.queryLog = $log
+    }
 
     fn PrimaryKey(&self, $table String, $column String) void {
         self.keys.Set($table, orm.Value { Kind = .Text Text = column })
@@ -161,7 +166,7 @@ methods Provider {
     }
 
     fn write(&self, $fragment orm.SqlFragment) Result<i64, orm.StoreError> {
-        const orm.SqlFragment { Text Parameters } = fragment
+        const orm.SqlFragment { Text Parameters } = self.queryLog.RecordFragment($fragment)
         const bindings = providerParameters($Parameters) else failure { return .Err(failure) }
         const affected = self.connection.CommandWith(self.sql(Text), $bindings) else failure {
             return .Err(providerError($failure))
@@ -170,7 +175,7 @@ methods Provider {
     }
 
     fn read(&self, $fragment orm.SqlFragment) Result<own collections.List<orm.Row>, orm.StoreError> {
-        const orm.SqlFragment { Text Parameters } = fragment
+        const orm.SqlFragment { Text Parameters } = self.queryLog.RecordFragment($fragment)
         const bindings = providerParameters($Parameters) else failure { return .Err(failure) }
         const fetched = self.connection.Query(self.sql(Text), $bindings) else failure {
             return .Err(providerError($failure))

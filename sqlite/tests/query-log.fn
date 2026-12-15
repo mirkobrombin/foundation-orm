@@ -1,0 +1,46 @@
+package orm.sqlite
+
+import orm
+import std.collections
+import std.text
+
+test "SQLite query logging redacts bound values unless explicitly enabled" {
+    const opened = OpenProvider(":memory:") else { panic("cannot open logging fixture") }
+    var provider = opened
+    provider.Schema("CREATE TABLE login (id INTEGER PRIMARY KEY, label TEXT)") else { panic("cannot create logging fixture") }
+    provider.LogQueries(orm.QueryLog { Sink = .Some(checkRedactedQuery) })
+    var fields = orm.NewRow()
+    fields.Set("label", orm.Value { Kind = .Text Text = "fixture-secret" })
+    provider.Insert("login", orm.Value { Kind = .Integer Integer = 1 }, $fields) else {
+        panic("redacted logging changed the write")
+    }
+
+    provider.LogQueries(orm.QueryLog { Sink = .Some(checkRawQuery) IncludeParameterValues = true })
+    var raw = orm.NewRow()
+    raw.Set("label", orm.Value { Kind = .Text Text = "fixture-secret" })
+    provider.Insert("login", orm.Value { Kind = .Integer Integer = 2 }, $raw) else {
+        panic("raw logging changed the write")
+    }
+    provider.LogQueries(orm.QueryLog {})
+    const loaded = provider.Find("login", orm.Value { Kind = .Integer Integer = 1 }) else { panic("cannot read stored fixture") }
+    var row = match loaded { Some(value): value None: { panic("fixture row missing") } }
+    expect(match row.Get("label") { Some(value): value.Text == "fixture-secret" None: false })
+}
+
+fn checkRedactedQuery(sql String, $parameters own collections.List<orm.Value>) void {
+    expect(text.StartsWith(sql, "INSERT INTO"))
+    expect(!text.Contains(sql, "fixture-secret"))
+    var values = parameters
+    expect(values.Len() == 2)
+    while !values.IsEmpty() {
+        expect(match values.PopFront() { Some(value): value.Text == "[REDACTED]" None: false })
+    }
+}
+
+fn checkRawQuery(sql String, $parameters own collections.List<orm.Value>) void {
+    expect(text.StartsWith(sql, "INSERT INTO"))
+    var values = parameters
+    expect(values.Len() == 2)
+    expect(match values.PopFront() { Some(value): value.Text == "fixture-secret" None: false })
+    expect(match values.PopFront() { Some(value): value.Integer == 2 None: false })
+}

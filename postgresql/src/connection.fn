@@ -1,5 +1,6 @@
 package orm.postgresql
 
+import orm
 import std.bytes
 import std.collections
 import std.text
@@ -16,6 +17,7 @@ enum Error {
 
 struct Connection {
     handle *void
+    queryLog orm.QueryLog = orm.QueryLog {}
 
     fn drop(&self) void {
         // SAFETY: this connection owns the libpq handle.
