@@ -5,12 +5,14 @@ migrations. Based on [go-wormhole at 2953b1c](https://github.com/fabricatorsltd/
 
 ## Use
 
-Add `orm` to your `foundation.package`. This example uses a local checkout
-at `../foundation-orm`.
+Add `orm` to your `foundation.package`.
 
 ```text
-dependency orm 0.1.0 path ../foundation-orm/orm
+dependency orm ^0.1.0 registry foundation
 ```
+
+Each database has its own package: `orm.sqlite`, `orm.postgresql`, `orm.odbc`
+and `orm.mongodb`. `orm.tooling` writes and applies migrations.
 
 Save a user and query by a typed field with the in-memory provider.
 

@@ -5,4 +5,4 @@ language 1
 fcs strict
 source src
 test_source tests
-dependency orm 0.1.0 path ../orm
+dependency orm ^0.1.0 registry foundation

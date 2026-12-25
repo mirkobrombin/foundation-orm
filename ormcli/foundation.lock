@@ -1,10 +1,10 @@
 format foundation.lock/v1
 root ormcli 0.1.0
 target linux
-package orm 0.1.0 sha256:816d2887418c7ab59ab90f862491f064ed2340d12640500fd4f180578f3c6dbf path ../orm
-package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 path ../cmemory
-package orm.sqlite 0.1.0 sha256:bb7ec6f6c8419ad9f0d85bf159cda7ed3ba6937eb75b50cc8a9fc67bd889c89a path ../sqlite
-package orm.tooling 0.1.0 sha256:3cc6ad89969162867199617269a8e49060e865a3047b9e9db1e6aeac3171104e path ../tooling
+package orm 0.1.0 sha256:816d2887418c7ab59ab90f862491f064ed2340d12640500fd4f180578f3c6dbf registry foundation
+package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 registry foundation
+package orm.sqlite 0.1.0 sha256:a640d70de8551247a23888896932fb70c0550eaa8aa22e9b408841995f415fda registry foundation
+package orm.tooling 0.1.0 sha256:6dfb11ea3caf451a74002ce69a63003620dceb6e84f661e5fb1e727db6a74058 registry foundation
 edge orm.sqlite orm
 edge orm.sqlite orm.cmemory
 edge orm.tooling orm
