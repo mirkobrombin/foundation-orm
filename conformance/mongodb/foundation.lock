@@ -4,7 +4,7 @@ target linux
 package orm 0.1.0 sha256:816d2887418c7ab59ab90f862491f064ed2340d12640500fd4f180578f3c6dbf registry foundation
 package orm.cmemory 0.1.0 sha256:2ab517c5fc23c79c386241db05a7ccf8c4d43976df0a1495bc8545a4cc71d494 registry foundation
 package orm.conformance 0.1.0 sha256:4b1cb446e941886122836bb1ba0f8d0801e3b753a129e5884487aed7c89bcc4a path ..
-package orm.mongodb 0.1.0 sha256:0fa58f3f2866102a6b8fddf3b41195a624aa22380097cba4a23cff4ff7cd7af3 registry foundation
+package orm.mongodb 0.1.1 sha256:77970fbe93582b47b3e1fb82ebcc86bdb912b396087f521df9add8be2f09a6c3 registry foundation
 edge orm.conformance orm
 edge orm.conformance.mongodb orm
 edge orm.conformance.mongodb orm.conformance
