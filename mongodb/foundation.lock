@@ -1,5 +1,5 @@
 format foundation.lock/v1
-root orm.mongodb 0.1.0
+root orm.mongodb 0.1.1
 target linux
 native c orm_mongodb - sha256:ba85420a0cc828ed95f1988073ab290970907f3750d4c96fe1a4bd1c066fb000
 package orm 0.1.0 sha256:816d2887418c7ab59ab90f862491f064ed2340d12640500fd4f180578f3c6dbf registry foundation

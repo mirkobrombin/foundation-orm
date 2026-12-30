@@ -29,7 +29,7 @@ struct Client {
         unsafe { return self.insert(database, table, source, null<*void>()) }
     }
 
-    fn insert(&self, database String, table String, source String, session *void) Result<void, Error> {
+    fn insert(self, database String, table String, source String, session *void) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const data = parseDocument(source) else failure { return .Err(failure) }
         const options = sessionOptions("{}", session) else failure { return .Err(failure) }
@@ -52,7 +52,7 @@ struct Client {
     }
 
     fn find(
-        &self, database String, table String, filter String, options String, session *void,
+        self, database String, table String, filter String, options String, session *void,
         visit fn($json.Value) Result<bool, Error>
     ) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
@@ -60,12 +60,12 @@ struct Client {
         documents.visit(visit)
     }
 
-    fn update(&self, database String, table String, filter String, patch String, session *void) Result<void, Error> {
+    fn update(self, database String, table String, filter String, patch String, session *void) Result<void, Error> {
         self.updateMatching(database, table, filter, patch, session, false)
     }
 
     fn updateMatching(
-        &self, database String, table String, filter String, patch String, session *void, many bool
+        self, database String, table String, filter String, patch String, session *void, many bool
     ) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const predicate = parseDocument(filter) else failure { return .Err(failure) }
@@ -84,7 +84,7 @@ struct Client {
         .Ok
     }
 
-    fn command(&self, database String, source String) Result<void, Error> {
+    fn command(self, database String, source String) Result<void, Error> {
         const command = parseDocument(source) else failure { return .Err(failure) }
         const name = copyText(database) else failure { return .Err(failure) }
         // SAFETY: the command and database string stay live during the synchronous call.
@@ -96,7 +96,7 @@ struct Client {
         .Ok
     }
 
-    fn delete(&self, database String, table String, filter String, session *void) Result<void, Error> {
+    fn delete(self, database String, table String, filter String, session *void) Result<void, Error> {
         const collection = self.collection(database, table) else failure { return .Err(failure) }
         const predicate = parseDocument(filter) else failure { return .Err(failure) }
         const options = sessionOptions("{}", session) else failure { return .Err(failure) }
