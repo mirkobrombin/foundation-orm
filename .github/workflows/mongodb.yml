@@ -42,7 +42,7 @@ jobs:
           done
           docker logs orm-mongo
           exit 1
-      - run: foundationc test mongodb
-      - run: foundationc test conformance && foundationc test conformance/mongodb
+      - run: foundation test mongodb
+      - run: foundation test conformance && foundation test conformance/mongodb
       - run: docker rm -f orm-mongo
         if: always()
